@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var overlay: Overlay!
     private var setup: SetupWindow!
+    private var settings: SettingsWindow!
     private let speech = SpeechListener()
     private let ax = AXController()
     private var hotKeys: [HotKey] = []
@@ -56,6 +57,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         overlay = Overlay()
         setup = SetupWindow()
+        settings = SettingsWindow()
+        settings.onSaved = { [weak self] in
+            guard let self else { return }
+            self.conversations = [] // settings changed: do not continue old conversations
+            self.registerHotKeys()
+            self.speech.prepareModern()
+            self.rebuildStatusMenu()
+            self.setup.retestConnection()
+        }
+        setup.openSettings = { [weak self] in self?.settings.show(focusModel: true) }
         prompt = PromptPanel()
         prompt.onChoice = { [weak self] index in self?.resolvePrompt(.button(index)) }
         notch = WindowNotch()
@@ -296,7 +307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         guard let apiKey = Config.apiKey else {
-            return finish("No API key. Paste one in Settings, or set ANTHROPIC_API_KEY", ok: false)
+            let api = Providers.api(forBase: Config.baseURL)
+            let hint = ProviderKeyStore.environmentNames(for: api).joined(separator: " or ")
+            return finish("No API key. Set one up in Settings, or set \(hint)", ok: false)
         }
         overlay.setPulse(true)
         armEscape()
@@ -849,79 +862,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
-        let alert = NSAlert()
-        alert.messageText = "Midas Settings"
-        alert.informativeText = "A key pasted here is stored in your Keychain. The ANTHROPIC_API_KEY "
-            + "environment variable, when set, takes precedence."
-
-        let labelWidth: CGFloat = 110
-        let fieldWidth: CGFloat = 330
-        let rowHeight: CGFloat = 31
-        func fieldFrame(_ row: Int, of count: Int) -> NSRect {
-            NSRect(x: labelWidth + 8, y: CGFloat(count - 1 - row) * rowHeight, width: fieldWidth, height: 24)
-        }
-        let rowCount = 7
-
-        let hotKeyPopup = NSPopUpButton(frame: fieldFrame(0, of: rowCount), pullsDown: false)
-        hotKeyPopup.addItems(withTitles: Config.hotKeyPresets.map { $0.title })
-        hotKeyPopup.selectItem(at: Config.hotKeyIndex)
-
-        let languageField = NSTextField(frame: fieldFrame(1, of: rowCount))
-        languageField.stringValue = Config.speechLocale
-        languageField.placeholderString = "System language, or e.g. en-US, zh-CN"
-
-        let excludedField = NSTextField(frame: fieldFrame(2, of: rowCount))
-        excludedField.stringValue = Config.excludedAppsText
-
-        let confirmBox = NSButton(checkboxWithTitle: "Ask before delete, send, pay, quit and similar",
-                                  target: nil, action: nil)
-        confirmBox.frame = fieldFrame(3, of: rowCount)
-        confirmBox.state = Config.confirmRisky ? .on : .off
-
-        let urlField = NSTextField(frame: fieldFrame(4, of: rowCount))
-        urlField.stringValue = Config.baseURL
-
-        let keyField = NSSecureTextField(frame: fieldFrame(5, of: rowCount))
-        if Config.apiKey != nil {
-            keyField.placeholderString = "Leave empty to keep the saved key"
-        } else {
-            keyField.placeholderString = "Paste your key"
-        }
-
-        let modelField = NSTextField(frame: fieldFrame(6, of: rowCount))
-        modelField.stringValue = Config.model
-
-        let rows: [(String, NSView)] = [
-            ("Hotkey", hotKeyPopup), ("Speech language", languageField), ("Excluded apps", excludedField),
-            ("Risky actions", confirmBox), ("Base URL", urlField), ("API key", keyField), ("Model", modelField),
-        ]
-        let form = NSView(frame: NSRect(x: 0, y: 0, width: labelWidth + 8 + fieldWidth,
-                                        height: CGFloat(rowCount) * rowHeight - 7))
-        for (index, row) in rows.enumerated() {
-            let label = NSTextField(labelWithString: row.0)
-            label.alignment = .right
-            label.frame = NSRect(x: 0, y: CGFloat(rowCount - 1 - index) * rowHeight + 3, width: labelWidth, height: 18)
-            form.addSubview(label)
-            form.addSubview(row.1)
-        }
-
-        alert.accessoryView = form
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        Config.hotKeyIndex = hotKeyPopup.indexOfSelectedItem
-        Config.speechLocale = languageField.stringValue
-        Config.excludedAppsText = excludedField.stringValue
-        Config.confirmRisky = confirmBox.state == .on
-        Config.save(baseURL: urlField.stringValue, model: modelField.stringValue)
-        let newKey = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !newKey.isEmpty { Keychain.save(newKey) }
-
-        conversations = [] // settings changed: do not continue old conversations
-        registerHotKeys()
-        speech.prepareModern()
-        rebuildStatusMenu()
+        settings.show(focusModel: false)
     }
 }

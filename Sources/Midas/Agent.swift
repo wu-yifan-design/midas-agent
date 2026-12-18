@@ -193,8 +193,9 @@ final class Agent: @unchecked Sendable {
         for _ in 0..<Config.maxSteps {
             try Task.checkCancellation()
             let reply = try await send(messages)
-            let content = (reply["content"] as? [[String: Any]]) ?? []
-            messages.append(["role": "assistant", "content": content])
+            let stored = ModelWire.assistantMessage(from: reply)
+            let content = (stored["content"] as? [[String: Any]]) ?? []
+            messages.append(stored)
 
             let text = content
                 .compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }
@@ -571,18 +572,35 @@ final class Agent: @unchecked Sendable {
     // MARK: Connection
 
     private func send(_ messages: [[String: Any]]) async throws -> [String: Any] {
-        var request = try Agent.makeRequest(path: "/v1/messages", apiKey: apiKey)
-        request.httpMethod = "POST"
-        let body: [String: Any] = [
-            "model": model,
-            "max_tokens": 1024,
-            "system": Agent.system,
-            "tools": Agent.tools,
-            "messages": messages,
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        apiCalls += 1
+        let api = Providers.api(forBase: Config.baseURL)
+        let request: URLRequest
+        switch api {
+        case .anthropic:
+            request = try ModelWire.anthropicPOST(
+                apiKey: apiKey, baseURL: Config.baseURL, model: model,
+                system: Agent.system, tools: Agent.tools, messages: messages)
+        case .openai:
+            request = try ModelWire.openAIPOST(
+                apiKey: apiKey, baseURL: Config.baseURL, model: model,
+                system: Agent.system, tools: Agent.tools, messages: messages)
+        case .gemini:
+            request = try ModelWire.geminiPOST(
+                apiKey: apiKey, baseURL: Config.baseURL, model: model,
+                system: Agent.system, tools: Agent.tools, messages: messages)
+        }
+        let json = try await post(request, api: api)
+        switch api {
+        case .anthropic:
+            return json
+        case .openai:
+            return try ModelWire.openAIReply(json)
+        case .gemini:
+            return try ModelWire.geminiReply(json)
+        }
+    }
 
+    private func post(_ request: URLRequest, api: ProviderAPI) async throws -> [String: Any] {
+        apiCalls += 1
         var lastMessage = "request failed"
         for attempt in 0..<2 {
             if attempt > 0 { try await Task.sleep(nanoseconds: 1_000_000_000) }
@@ -590,9 +608,11 @@ final class Agent: @unchecked Sendable {
             let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200 { return json }
-            lastMessage = "HTTP \(status): " + Agent.errorDetail(json, data)
-            if status == 401 {
-                lastMessage = "Key rejected. Check the API key in Settings. (\(lastMessage))"
+            let detail = Agent.errorDetail(json, data)
+            if let rejected = ModelListParser.rejectedKeyMessage(status: status, detail: detail, api: api) {
+                lastMessage = rejected
+            } else {
+                lastMessage = "HTTP \(status): " + detail
             }
             let retryable = status == 429 || status >= 500
             if !retryable { break }
@@ -612,59 +632,260 @@ final class Agent: @unchecked Sendable {
 
     /// Request for Anthropic or an Anthropic-compatible endpoint. Compatible proxies such as LiteLLM
     /// take the key as a Bearer token, so send it both ways there.
-    static func makeRequest(path: String, apiKey: String) throws -> URLRequest {
-        guard let url = URL(string: Config.baseURL + path), let host = url.host else {
-            throw MidasError("Invalid base URL: \(Config.baseURL)")
+    static func makeRequest(path: String, apiKey: String, baseURL: String? = nil) throws -> URLRequest {
+        let base = Config.normalize(baseURL ?? Config.baseURL)
+        guard let url = URL(string: base + path), url.host != nil else {
+            throw MidasError("Invalid base URL: \(base)")
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 60
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        if host != "api.anthropic.com" {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        return request
+        return try makeRequest(url: url, apiKey: apiKey)
+    }
+
+    static func makeRequest(url: URL, apiKey: String) throws -> URLRequest {
+        try ModelWire.anthropicRequest(url: url, apiKey: apiKey)
     }
 
     private static func errorDetail(_ json: [String: Any], _ data: Data) -> String {
-        if let message = (json["error"] as? [String: Any])?["message"] as? String { return message }
-        if let message = json["error"] as? String { return message }
+        if let message = (json["error"] as? [String: Any])?["message"] as? String, !message.isEmpty { return message }
+        if let message = json["error"] as? String, !message.isEmpty { return message }
+        if let message = json["msg"] as? String, !message.isEmpty { return message }
+        if let message = json["message"] as? String, !message.isEmpty { return message }
         let raw = String(decoding: data.prefix(300), as: UTF8.self)
         return raw.isEmpty ? "no details" : raw
     }
 
-    /// Checks the address and the key by listing models, and says what, if anything, is wrong
-    /// in terms of what the user can do about it.
-    static func checkConnection(apiKey: String?, model: String) async -> ConnectionHealth {
-        guard let apiKey else { return .noKey() }
+    /// Lists models at `modelsURL`, or at `<base>/v1/models` when that is nil. Follows Anthropic's
+    /// `has_more` cursor for a few pages. A separate list URL is not paged: those endpoints return
+    /// one page, and `after_id` is not their cursor.
+    static func fetchModels(apiKey: String, baseURL: String, modelsURL: String? = nil) async -> ModelFetch {
+        let base = Config.normalize(baseURL)
+        let key = Config.normalizeAPIKey(apiKey)
+        guard !key.isEmpty else { return .failed(.noKey(for: Providers.api(forBase: base))) }
+        if Providers.api(forBase: base) == .gemini {
+            return await fetchGeminiModels(apiKey: key, baseURL: base, modelsURL: modelsURL)
+        }
+        if let check = Providers.keyCheckURL(forBase: base) {
+            if let failure = await keyProbeFailure(apiKey: key, url: check) {
+                return .failed(failure)
+            }
+        }
         do {
-            let request = try makeRequest(path: "/v1/models?limit=1000", apiKey: apiKey)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
-            if status == 401 { return .rejected() }
-            guard status == 200 else {
-                return ConnectionHealth(kind: .failed,
-                                        message: "\(Config.baseURL) answered HTTP \(status): \(errorDetail(json, data))")
+            var collected: [ListedModel] = []
+            var seen = Set<String>()
+            var after: String?
+            var truncated = false
+            for pageIndex in 0..<4 {
+                let request = try modelsRequest(apiKey: key, baseURL: base, modelsURL: modelsURL,
+                                                after: after, pageIndex: pageIndex)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+                if status == 401 || status == 403 { return .failed(.rejected()) }
+                guard status == 200 else {
+                    return .failed(ConnectionHealth(kind: .failed,
+                        message: "\(base) answered HTTP \(status): \(errorDetail(json, data))"))
+                }
+                let page = ModelListParser.parse(data)
+                if page.models.isEmpty, let problem = ModelListParser.failureMessage(in: json) {
+                    let kind: ConnectionHealth.Kind = ModelListParser.looksLikeAuthFailure(problem) ? .rejected : .failed
+                    let message = kind == .rejected
+                        ? ConnectionHealth.rejected().message + " (\(problem))"
+                        : problem
+                    return .failed(ConnectionHealth(kind: kind, message: message))
+                }
+                for model in page.models where seen.insert(model.id).inserted {
+                    collected.append(model)
+                }
+                if modelsURL != nil || Providers.api(forBase: base) == .openai {
+                    truncated = page.hasMore
+                    break
+                }
+                let cursor = page.lastID ?? page.models.last?.id
+                guard page.hasMore, let last = cursor, !last.isEmpty, last != after else { break }
+                after = last
+                if pageIndex == 3 { truncated = true }
             }
-            let ids = ((json["data"] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String }
-            if ids.isEmpty {
-                return ConnectionHealth(kind: .failed, message: "Connected to \(Config.baseURL), but it returned no model list.")
+            if collected.isEmpty {
+                return .failed(ConnectionHealth(kind: .failed,
+                    message: "Connected to \(base), but it returned no model list."))
             }
-            if ids.contains(model) {
-                return ConnectionHealth(kind: .ready, message: "Connected. Model \(model) is available.")
-            }
-            let claude = ids.filter { $0.lowercased().contains("claude") }.sorted()
-            let shown = (claude.isEmpty ? ids.sorted() : claude).prefix(4).joined(separator: ", ")
-            return ConnectionHealth(kind: .modelMissing, message:
-                "The key works, but \(Config.baseURL) does not offer \(model). Pick another model in Settings (it offers \(shown), …).")
+            return .models(ListedModelPage(models: collected, hasMore: false, lastID: nil, truncated: truncated))
+        } catch let error as MidasError {
+            return .failed(ConnectionHealth(kind: .unreachable, message: error.message))
         } catch {
-            let host = URL(string: Config.baseURL)?.host ?? Config.baseURL
-            return ConnectionHealth(kind: .unreachable, message:
-                "Could not reach \(host). Check your network or proxy. (\(error.localizedDescription))")
+            let host = URL(string: base)?.host ?? base
+            return .failed(ConnectionHealth(kind: .unreachable, message:
+                "Could not reach \(host). Check your network or proxy. (\(error.localizedDescription))"))
         }
     }
+
+    private static func modelsRequest(apiKey: String, baseURL: String, modelsURL: String?,
+                                     after: String?, pageIndex: Int) throws -> URLRequest {
+        let api = Providers.api(forBase: baseURL)
+        let url: URL
+        if pageIndex == 0, let modelsURL {
+            guard let absolute = URL(string: modelsURL), absolute.host != nil else {
+                throw MidasError("Invalid model list URL: \(modelsURL)")
+            }
+            url = absolute
+        } else if api == .openai {
+            guard let built = URL(string: baseURL + "/v1/models"), built.host != nil else {
+                throw MidasError("Invalid base URL: \(baseURL)")
+            }
+            url = built
+        } else {
+            guard var components = URLComponents(string: baseURL + "/v1/models") else {
+                throw MidasError("Invalid base URL: \(baseURL)")
+            }
+            var items = [URLQueryItem(name: "limit", value: "1000")]
+            if let after { items.append(URLQueryItem(name: "after_id", value: after)) }
+            components.queryItems = items
+            guard let built = components.url else { throw MidasError("Invalid base URL: \(baseURL)") }
+            url = built
+        }
+        if api == .anthropic {
+            var request = try makeRequest(url: url, apiKey: apiKey)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            return request
+        }
+        return try ModelWire.modelListRequest(api: api, url: url, apiKey: apiKey)
+    }
+
+    /// Gemini's model list is paged with `nextPageToken` and uses `x-goog-api-key`. A bad key is
+    /// often HTTP 400, not 401, so an auth-shaped body is treated as a rejected key.
+    private static func fetchGeminiModels(apiKey: String, baseURL: String, modelsURL: String?) async -> ModelFetch {
+        let list = modelsURL ?? (baseURL + "/models")
+        var collected: [ListedModel] = []
+        var seen = Set<String>()
+        var token: String?
+        var truncated = false
+        do {
+            for pageIndex in 0..<4 {
+                guard var components = URLComponents(string: list), components.host != nil else {
+                    return .failed(ConnectionHealth(kind: .failed, message: "The model list address is not a URL."))
+                }
+                if let token {
+                    var items = components.queryItems ?? []
+                    items.append(URLQueryItem(name: "pageToken", value: token))
+                    components.queryItems = items
+                }
+                guard let url = components.url else {
+                    return .failed(ConnectionHealth(kind: .failed, message: "The model list address is not a URL."))
+                }
+                let request = try ModelWire.modelListRequest(api: .gemini, url: url, apiKey: apiKey)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+                if status == 401 || status == 403 { return .failed(.rejected()) }
+                if status != 200 {
+                    let detail = errorDetail(json, data)
+                    if status == 400 && ModelListParser.looksLikeAuthFailure(detail) {
+                        return .failed(.rejected())
+                    }
+                    return .failed(ConnectionHealth(kind: .failed,
+                        message: "\(baseURL) answered HTTP \(status): \(detail)"))
+                }
+                if let problem = ModelListParser.failureMessage(in: json) {
+                    let kind: ConnectionHealth.Kind = ModelListParser.looksLikeAuthFailure(problem) ? .rejected : .failed
+                    let message = kind == .rejected
+                        ? ConnectionHealth.rejected().message + " (\(problem))"
+                        : problem
+                    return .failed(ConnectionHealth(kind: kind, message: message))
+                }
+                let page = ModelListParser.parseGemini(data)
+                for model in page.models where seen.insert(model.id).inserted {
+                    collected.append(model)
+                }
+                guard let next = page.nextPageToken, !next.isEmpty, next != token else { break }
+                token = next
+                if pageIndex == 3 { truncated = true }
+            }
+            if collected.isEmpty {
+                return .failed(ConnectionHealth(kind: .failed,
+                    message: "Connected to \(baseURL), but it returned no model list."))
+            }
+            return .models(ListedModelPage(models: collected, hasMore: false, lastID: nil, truncated: truncated))
+        } catch let error as MidasError {
+            return .failed(ConnectionHealth(kind: .unreachable, message: error.message))
+        } catch {
+            let host = URL(string: baseURL)?.host ?? baseURL
+            return .failed(ConnectionHealth(kind: .unreachable, message:
+                "Could not reach \(host). Check your network or proxy. (\(error.localizedDescription))"))
+        }
+    }
+
+    /// GET that proves a key when the model list is public. OpenRouter documents
+    /// `GET /api/v1/key` with `Authorization: Bearer`: 401 when the key is missing or wrong,
+    /// 200 when it is good. The header is Bearer only; the Messages call still sends both.
+    /// Nil when the probe succeeded.
+    private static func keyProbeFailure(apiKey: String, url: String) async -> ConnectionHealth? {
+        guard let endpoint = URL(string: url), endpoint.host != nil else {
+            return ConnectionHealth(kind: .failed, message: "The key check address is not a URL.")
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 || status == 403 { return .rejected() }
+            let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+            guard status == 200 else {
+                return ConnectionHealth(kind: .failed,
+                    message: "Could not verify the key (HTTP \(status)): \(errorDetail(json, data))")
+            }
+            if let problem = ModelListParser.failureMessage(in: json) {
+                if ModelListParser.looksLikeAuthFailure(problem) { return .rejected() }
+                return ConnectionHealth(kind: .failed, message: problem)
+            }
+            return nil
+        } catch {
+            let host = URL(string: url)?.host ?? url
+            return ConnectionHealth(kind: .unreachable, message:
+                "Could not reach \(host) to verify the key. (\(error.localizedDescription))")
+        }
+    }
+
+    /// Checks the address and the key by listing models, and says what, if anything, is wrong
+    /// in terms of what the user can do about it. `modelsURL` overrides the list endpoint; when
+    /// nil, a known preset root supplies its own (Kimi and Zhipu do not list models on the
+    /// Messages path). A preset whose list is public is probed first, so a public list is not
+    /// reported as a working key.
+    static func checkConnection(apiKey: String?, model: String, baseURL: String = Config.baseURL,
+                               modelsURL: String? = nil) async -> ConnectionHealth {
+        guard let apiKey else { return .noKey(for: Providers.api(forBase: baseURL)) }
+        let key = Config.normalizeAPIKey(apiKey)
+        guard !key.isEmpty else { return .noKey(for: Providers.api(forBase: baseURL)) }
+        let base = Config.normalize(baseURL)
+        let listURL = modelsURL ?? Providers.modelsURL(forBase: base)
+        switch await fetchModels(apiKey: key, baseURL: base, modelsURL: listURL) {
+        case .failed(let health):
+            return health
+        case .models(let page):
+            let typed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if typed.isEmpty {
+                return ConnectionHealth(kind: .modelMissing, message: "The key works. Choose a model.")
+            }
+            guard let listed = Providers.listedID(matching: typed, in: page.models) else {
+                return ConnectionHealth(kind: .modelMissing, message:
+                    "The key works, but this endpoint does not list \(typed). Pick a model from the list.")
+            }
+            if listed == typed {
+                return ConnectionHealth(kind: .ready, message: "Connected. Model \(listed) is available.")
+            }
+            return ConnectionHealth(kind: .modelMissing,
+                message: "The key works. This endpoint lists \(typed) as \(listed).",
+                resolvedModel: listed)
+        }
+    }
+}
+
+/// A model list, or why it could not be read.
+enum ModelFetch: Sendable {
+    case models(ListedModelPage)
+    case failed(ConnectionHealth)
 }
 
 /// What a check of the model API found, in terms of what the user can do about it.
@@ -675,7 +896,8 @@ struct ConnectionHealth: Sendable {
         case noKey
         /// The API turned the key away: it is wrong, expired or revoked.
         case rejected
-        /// The key works, but the endpoint does not offer the model Midas is set to use.
+        /// The key was accepted, but the id to send is not the one asked about: it is missing,
+        /// or the list spells that hint differently (`resolvedModel`).
         case modelMissing
         /// The endpoint could not be reached: offline, a wrong address, or a blocked network.
         case unreachable
@@ -684,9 +906,12 @@ struct ConnectionHealth: Sendable {
 
     let kind: Kind
     let message: String
+    /// The list's id when `message` is about a hint that the list spells differently.
+    /// Nil when the id the caller asked about is already the one to send.
+    var resolvedModel: String? = nil
 
-    static func noKey() -> ConnectionHealth {
-        ConnectionHealth(kind: .noKey, message: "No API key yet. Paste one in Settings, or set ANTHROPIC_API_KEY.")
+    static func noKey(for api: ProviderAPI) -> ConnectionHealth {
+        ConnectionHealth(kind: .noKey, message: ProviderKeyStore.noKeyMessage(for: api))
     }
 
     static func rejected() -> ConnectionHealth {

@@ -1,7 +1,7 @@
 # Midas
 
 A macOS menu-bar app. Hold a hotkey, point at any window, say what you want; Midas reads that
-window's accessibility tree, hands it to Claude as a toolset, and carries the command out.
+window's accessibility tree, hands it to the model as a toolset, and carries the command out.
 README.md is the user-facing description. This file is what you need to work on the code.
 
 ## Build and run
@@ -11,8 +11,10 @@ README.md is the user-facing description. This file is what you need to work on 
 open build/Midas.app
 ```
 
-- There are no unit tests. **A clean `./build.sh` is the first check for any change**, then run the
-  app and try the relevant rows of `eval/commands.md`.
+- `swift test` covers provider presets, pasted-key cleanup, per-provider key lookup, model-id
+  matching, and the OpenAI and Gemini request translation. Those tests live on `MidasCore` and do
+  not need the app bundle. **A clean `./build.sh` is still the check that the app itself compiles**,
+  then run the app and try the relevant rows of `eval/commands.md`.
 - `swift build` alone is enough to check that the code compiles. The app must be run from the
   bundle (`build/Midas.app`): microphone and speech permissions need its Info.plist.
 - `build.sh` signs with a self-signed "Midas Local Signing" certificate from the login keychain so
@@ -35,6 +37,22 @@ The code written after that was written without a Swift toolchain. It now compil
 is clean), but nothing here records it being run. **Treat its behaviour as unverified.**
 
 Not known to have been run, newest first:
+
+-3. **OpenAI and Google Gemini, spoken directly** (`Sources/MidasCore/ModelWire.swift`,
+   `Sources/MidasCore/Providers.swift`, `Agent.swift`): Anthropic stays on Messages. OpenAI is
+   `POST /v1/chat/completions` at `api.openai.com`. Gemini is native `generateContent` under
+   `generativelanguage.googleapis.com/v1beta` (not the OpenAI-compatible `/openai` path). Tool
+   calls, tool results, and screenshot images are translated both ways. `swift test` (17 tests)
+   passed on Linux with Swift 6.0.3. The Mac app target was not compiled here: this machine has
+   no macOS SDK, and the package leaves that target out off macOS. The app has not been run with
+   a real OpenAI or Gemini key.
+
+-2. **Provider setup corrections** (`Providers.swift`, `SettingsWindow.swift`, `Config.swift`,
+   `Agent.swift`): a fetched OpenRouter id replaces the `openrouter/auto` hint; the Settings status
+   wraps; a pasted key drops surrounding quotes and a leading `Bearer`; OpenRouter's key is probed
+   at `GET /api/v1/key` because its model list is public; each provider has its own Keychain item,
+   and the old shared item still loads for the provider it belonged to. Not compiled in the
+   environment that wrote it.
 
 -1. **The open-source cut**: the company gateway, `~/.netrc` lookup and `css` sign-in were removed
    (`GatewayLogin.swift` is gone; `Agent.checkConnection` and `ConnectionHealth` replace the gateway
@@ -128,7 +146,7 @@ over to `website/web/glsl.js`. `website/public/app.js` is built from `website/we
 | `AppDelegate.swift` | Menu bar, hotkeys, the idle → listening → working state machine, the prompt layer, settings dialog, wiring |
 | `HotKey.swift` | Global hotkeys with key-down and key-up (Carbon) |
 | `Accessibility.swift` | `WindowPicker` (window under cursor), `AXController` (outline with stable ids, change detection, all actions, menus, focus borrowing) |
-| `Agent.swift` | The Claude tool loop (`run`, `converse`), auto-pilot loop (`watch`, `wake`), tool definitions, system prompt, HTTP, `ConnectionHealth` (what a check of the API found) |
+| `Agent.swift` | The tool loop (`run`, `converse`), auto-pilot loop (`watch`, `wake`), tool definitions, system prompt, HTTP, `ConnectionHealth` (what a check of the API found) |
 | `Safety.swift` | Which tool calls need the user's OK, "always allow" grants, excluded apps |
 | `LocalCommands.swift` | Window commands that run without a model call |
 | `Capture.swift` | Window screenshots for the vision fallback |
@@ -141,10 +159,12 @@ over to `website/web/glsl.js`. `website/public/app.js` is built from `website/we
 | `Notch.swift` | `WindowNotch`: black notch hanging from a window's top edge. One row (the command on the left, the status on the right, the stop button), a panel under the pointer (the request in full, the current action and step count), and gold when a command is done |
 | `AutopilotFrame.swift` | Shader-drawn gold line and pulsing fine-dither glow around a window on auto-pilot |
 | `Autopilot.swift` | `AutopilotManager`: sessions, notches and frames, acting lock |
-| `SetupWindow.swift` | First-run permission checklist |
+| `SetupWindow.swift` | First-run permission checklist. Its Model row opens Settings |
+| `SettingsWindow.swift` | Hotkey, speech, excluded apps, and the model connection (provider, key, fetched model list) |
+| `Sources/MidasCore/` | Provider presets, pasted-key cleanup, per-provider key selection, model-list parsing, and the OpenAI and Gemini translation (`ModelWire`) |
 | `ActivityLog.swift` | Local JSONL log of every command |
 | `Diagnose.swift` | Developer aid run in place of the app: the outline report behind `--diagnose-outline` |
-| `Config.swift` | Settings, limits, base URL, key lookup (environment, Keychain) |
+| `Config.swift` | Settings, limits, base URL, provider id, key lookup (environment, Keychain) |
 
 How a command flows: hotkey down → `beginListening` (speech starts, gold frame follows the cursor)
 → hotkey up → `execute` → local command if `LocalCommand.match` hits, else `Agent.run` on a
@@ -181,9 +201,25 @@ maintainers asking.
 
 ## Model access
 
-- Requests go to `Config.baseURL`, which defaults to `https://api.anthropic.com` and can be any endpoint
-  serving the Anthropic Messages format at `/v1/messages` (for example a LiteLLM proxy). The key comes
-  from `ANTHROPIC_API_KEY`, then the Keychain (pasted in Settings). Default model: `claude-haiku-5-5`.
+- Requests go to `Config.baseURL`. Anthropic (the default), OpenRouter, DeepSeek, Kimi, Zhipu,
+  MiniMax, and Custom speak the Anthropic Messages format at `/v1/messages` (a LiteLLM proxy is a
+  Custom address). OpenAI is Chat Completions at `{root}/v1/chat/completions` on `api.openai.com`.
+  Google Gemini is `POST {root}/models/{model}:generateContent` on
+  `generativelanguage.googleapis.com/v1beta`, with `x-goog-api-key`. The loop stays
+  Anthropic-shaped; `ModelWire` translates tools, tool results, and screenshot images for OpenAI
+  and Gemini, and sends a Gemini thought signature back unchanged. The key comes from that
+  provider's environment variable, then the Keychain item for the saved provider
+  (`api-key.<provider id>`). OpenAI reads `OPENAI_API_KEY`. Gemini reads `GEMINI_API_KEY`, then
+  `GOOGLE_API_KEY`. Anthropic and the Anthropic-compatible presets, including Custom, read
+  `ANTHROPIC_API_KEY`. Requests decide the provider with `Providers.api(forBase:)`. Settings uses
+  the provider selected in the form. A Gemini `generateContent` HTTP 400 whose body looks like a
+  rejected key is reported the same way as HTTP 401.
+  The older single item `anthropic-api-key` still loads, and only for the provider it was saved
+  with. A pasted key is trimmed, unquoted, and stripped of a leading `Bearer`. The model id that
+  is sent is the one the provider's list returns; OpenRouter's Anthropic list uses ids such as
+  `anthropic/openrouter/auto[1m]`, and its key is checked at `GET /api/v1/key` because that list
+  answers without a valid key. Gemini ids are stored without the `models/` prefix. Default model:
+  `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL` still override the saved provider and model.
 - An auto-pilot's actions are logged after each check that acted (outcome `check`), as well as in
   full when it ends, so a quit mid-run does not lose them.
 - Never commit keys or anything from `~/Library/Logs/Midas`. The activity log contains what users

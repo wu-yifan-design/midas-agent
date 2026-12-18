@@ -103,63 +103,124 @@ enum Config {
 
     // MARK: Connection
 
+    /// The model used when nothing else chooses one. Override with `MIDAS_MODEL` or in Settings.
+    static let defaultModel = MidasDefaults.model
+
     /// Override with `MIDAS_MODEL=...` or in Settings.
     static var model: String {
-        ProcessInfo.processInfo.environment["MIDAS_MODEL"]
-            ?? UserDefaults.standard.string(forKey: "model")
-            ?? "claude-haiku-5-5"
+        if let override = ProcessInfo.processInfo.environment["MIDAS_MODEL"], !override.isEmpty {
+            return override
+        }
+        if let saved = UserDefaults.standard.string(forKey: "model"), !saved.isEmpty {
+            return saved
+        }
+        return defaultModel
     }
 
-    static let defaultBaseURL = "https://api.anthropic.com"
+    static let defaultBaseURL = MidasDefaults.baseURL
 
-    /// Where requests go: Anthropic's API by default, or any endpoint that speaks the Anthropic
-    /// Messages format at `<base>/v1/messages`, such as a LiteLLM proxy. Override with
-    /// `MIDAS_BASE_URL=...` or in Settings.
+    /// Where requests go. Anthropic, OpenAI, and Google Gemini are spoken directly; any other
+    /// address, including a LiteLLM proxy, is an Anthropic Messages endpoint at `<base>/v1/messages`.
+    /// Override with `MIDAS_BASE_URL=...` or in Settings.
     static var baseURL: String {
         normalize(ProcessInfo.processInfo.environment["MIDAS_BASE_URL"]
             ?? UserDefaults.standard.string(forKey: "baseURL")
             ?? defaultBaseURL)
     }
 
-    /// Accepts whatever the user pasted: trailing slashes, `/v1`, or the full `/v1/messages` path.
-    static func normalize(_ url: String) -> String {
-        var base = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        for suffix in ["/v1/messages", "/v1"] where base.hasSuffix(suffix) {
-            base.removeLast(suffix.count)
-        }
-        return base.isEmpty ? defaultBaseURL : base
+    /// The address saved in Settings, before `MIDAS_BASE_URL` replaces it.
+    static var savedBaseURL: String {
+        normalize(UserDefaults.standard.string(forKey: "baseURL") ?? defaultBaseURL)
     }
 
-    static func save(baseURL: String, model: String) {
+    /// Preset chosen in Settings (`Providers`). Empty on installs from before presets existed;
+    /// the address is what identifies the provider then.
+    static var providerID: String {
+        get { UserDefaults.standard.string(forKey: "provider") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "provider") }
+    }
+
+    static var baseURLOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["MIDAS_BASE_URL"] ?? "").isEmpty
+    }
+
+    static var modelOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["MIDAS_MODEL"] ?? "").isEmpty
+    }
+
+    /// True when the provider that requests actually use has an environment key.
+    /// Settings should ask about the provider selected in the form, via `environmentKey(for:)`.
+    static var keyOverridden: Bool {
+        environmentKey(for: Providers.api(forBase: baseURL)) != nil
+    }
+
+    /// The environment key for `api`, if one is set. OpenAI reads only `OPENAI_API_KEY`.
+    /// Gemini reads `GEMINI_API_KEY`, then `GOOGLE_API_KEY`. Everything else reads
+    /// `ANTHROPIC_API_KEY`. A blank value does not count.
+    static func environmentKey(for api: ProviderAPI) -> String? {
+        ProviderKeyStore.environmentKey(for: api, environment: ProcessInfo.processInfo.environment)?.value
+    }
+
+    /// Which variable supplied `environmentKey(for:)`, so the form can name it.
+    static func environmentKeyName(for api: ProviderAPI) -> String? {
+        ProviderKeyStore.environmentKey(for: api, environment: ProcessInfo.processInfo.environment)?.name
+    }
+
+    /// Accepts whatever the user pasted: trailing slashes, `/v1`, or the full `/v1/messages` path.
+    /// Gemini's `/v1beta` is left as it is. See `EndpointURL`.
+    static func normalize(_ url: String) -> String {
+        EndpointURL.normalize(url, fallback: defaultBaseURL)
+    }
+
+    static func save(baseURL: String, providerID: String) {
         UserDefaults.standard.set(normalize(baseURL), forKey: "baseURL")
+        self.providerID = providerID
+    }
+
+    static func save(model: String) {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.isEmpty { UserDefaults.standard.set(model, forKey: "model") }
     }
 
-    /// Key lookup order: the `ANTHROPIC_API_KEY` environment variable, then the Keychain (where a
-    /// key pasted in Settings is stored).
+    /// The provider a key saved before per-provider accounts belongs to. An install from before
+    /// presets existed has no id, so the saved address decides, the same way the form does.
+    static func legacyKeyOwner() -> String {
+        if !providerID.isEmpty { return providerID }
+        return Providers.resolve(savedID: "", baseURL: savedBaseURL).id
+    }
+
+    /// A pasted key: trim whitespace, strip surrounding quotes, and drop a leading `Bearer` scheme.
+    /// The key itself is not rewritten. A value that is only the scheme comes back empty.
+    /// One key per provider, so a paste is not split into several keys.
+    static func normalizeAPIKey(_ raw: String) -> String {
+        APIKey.normalize(raw)
+    }
+
+    /// Key lookup for the provider requests use (`Providers.api(forBase:)`). That provider's
+    /// environment variable wins, then its Keychain item. Another provider's variable is not sent.
     static var apiKey: String? {
-        if let key = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !key.isEmpty { return key }
-        return Keychain.load()
+        let id = providerID.isEmpty ? legacyKeyOwner() : providerID
+        return Keychain.load(api: Providers.api(forBase: baseURL), providerID: id)
     }
 }
 
-struct MidasError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-
 enum Keychain {
-    private static let base: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.midas.prototype",
-        kSecAttrAccount as String: "anthropic-api-key",
-    ]
+    private static let service = "com.midas.prototype"
+    /// The single account used before each provider kept its own key. Still read, and only for
+    /// the provider that key was saved with (`Config.legacyKeyOwner`). It is not deleted, so an
+    /// older build can still find it.
+    static let legacyAccount = ProviderKeyStore.legacyAccount
 
-    static func load() -> String? {
-        var query = base
+    private static func query(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private static func read(account: String) -> String? {
+        var query = query(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -168,10 +229,53 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func save(_ key: String) {
-        SecItemDelete(base as CFDictionary)
-        var item = base
+    private static func write(account: String, _ key: String) {
+        let query = query(account: account)
+        SecItemDelete(query as CFDictionary)
+        var item = query
         item[kSecValueData as String] = Data(key.utf8)
         SecItemAdd(item as CFDictionary, nil)
     }
+
+    /// The key for `api`: its environment variable, else the key saved for `providerID`, else the
+    /// legacy key when this provider is the one it was saved for. A legacy key is copied into
+    /// that provider's own item the first time it is read. Another provider does not see it.
+    static func load(api: ProviderAPI, providerID: String) -> String? {
+        ProviderKeyStore.load(
+            api: api,
+            environment: ProcessInfo.processInfo.environment,
+            providerID: providerID,
+            legacyOwner: Config.legacyKeyOwner(),
+            read: { read(account: $0) },
+            write: { account, key in write(account: account, key) }
+        )
+    }
+
+    /// The saved key only, with no environment override. The placeholder uses this to tell a
+    /// saved key from a variable.
+    static func load(providerID: String) -> String? {
+        ProviderKeyStore.loadStored(
+            providerID: providerID,
+            legacyOwner: Config.legacyKeyOwner(),
+            read: { read(account: $0) },
+            write: { account, key in write(account: account, key) }
+        )
+    }
+
+    static func load() -> String? {
+        let id = Config.providerID.isEmpty ? Config.legacyKeyOwner() : Config.providerID
+        return load(providerID: id)
+    }
+
+    static func save(_ key: String, providerID: String) {
+        let clean = Config.normalizeAPIKey(key)
+        guard !clean.isEmpty else { return }
+        write(account: ProviderKeyStore.account(forProvider: providerID), clean)
+    }
+
+    static func save(_ key: String) {
+        let id = Config.providerID.isEmpty ? Config.legacyKeyOwner() : Config.providerID
+        save(key, providerID: id)
+    }
+
 }

@@ -1,7 +1,7 @@
 # Midas 0.1
 
 Hold a hotkey, point at any window, say what you want. The window gets a gold frame, its controls
-become a toolset for Claude, and the command is carried out.
+become a toolset for the model, and the command is carried out.
 
 ## Build and run
 
@@ -10,7 +10,11 @@ Needs macOS 14+ and Xcode (or the Xcode command-line tools).
 ```bash
 ./build.sh
 open build/Midas.app
+swift test
 ```
+
+`swift test` checks the provider list, pasted keys, per-provider key lookup, model ids, and the
+OpenAI and Gemini translation. It does not launch the app.
 
 The script also writes `build/Midas-0.1.0.dmg`, a disk image with the app and an Applications
 shortcut, for handing to someone else.
@@ -19,10 +23,15 @@ The Setup window opens on first launch. It shows each permission with a live sta
 grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
 hand icon in the menu bar → **Setup…**.
 
-Midas needs an Anthropic API key. Either export `ANTHROPIC_API_KEY` before launching, or paste the key
-in **Settings…**, which stores it in your Keychain. To use another endpoint that speaks the Anthropic
-Messages format (for example a LiteLLM proxy), set its address as the Base URL in Settings or with
-`MIDAS_BASE_URL`.
+Midas talks to Anthropic, OpenAI, and Google Gemini directly. In **Settings…** (also **Set up…**
+on Setup's Model row): pick a provider, paste a key, fetch the models that provider offers, and
+choose one from the list. Each provider's key is stored on its own in the Keychain. Anthropic is
+the default, and the default model is `claude-haiku-5-5`. Each provider reads its own environment
+key: `OPENAI_API_KEY` for OpenAI, `GEMINI_API_KEY` for Gemini (`GOOGLE_API_KEY` when that is
+empty), and `ANTHROPIC_API_KEY` for Anthropic, OpenRouter, DeepSeek, Kimi, Zhipu, MiniMax, and
+Custom. A set variable wins over that provider's Keychain item only. OpenRouter, DeepSeek, Kimi,
+Zhipu, MiniMax, and a Custom endpoint stay on the Anthropic Messages API, including a LiteLLM
+proxy. `MIDAS_BASE_URL` sets the address from the environment.
 
 ## Use
 
@@ -91,7 +100,8 @@ To force the classic engine: `defaults write com.midas.prototype classicSpeech -
   "No visible change" tells it the action did not work, so it tries another way.
 - **Follow-ups.** A second command on the same window continues that window's conversation.
 - **Setup window, settings and recent commands** in the menu. Settings cover the hotkey, speech
-  language, excluded apps, the confirmation switch, base URL, key and model.
+  language, excluded apps, the confirmation switch, and the model connection: a provider, its key,
+  and a model chosen from the list the provider returns.
 
 ## Settings
 
@@ -101,9 +111,31 @@ Menu-bar icon → **Settings…**
 - **Speech language:** a locale id such as `en-US` or `zh-CN`; empty uses the system language.
 - **Excluded apps:** comma-separated app names Midas will not touch.
 - **Risky actions:** turn the confirmation step off (not recommended).
-- **Base URL / API key / Model:** default to `https://api.anthropic.com`, the `ANTHROPIC_API_KEY`
-  environment variable (else the Keychain) and `claude-haiku-5-5`. A key pasted here is stored in the
-  Keychain; the environment variable wins when both are set.
+- **Provider:** Anthropic (the default), OpenAI, Google Gemini, OpenRouter, DeepSeek, Kimi,
+  Kimi (China), Zhipu GLM, MiniMax, or a custom endpoint. Choosing one fills in its address.
+  **Get a key…** opens that provider's key page. Anthropic and the compatible presets use the
+  Anthropic Messages API. OpenAI is Chat Completions at `api.openai.com`. Google Gemini is Google's
+  own `generateContent` API. Tool calls and screenshots are translated for those two. Custom stays
+  an Anthropic Messages address, such as a LiteLLM proxy.
+- **API key:** pasted here and stored in the Keychain for the provider you are editing. Switching
+  provider does not reuse another provider's key. Leave the field empty to keep that provider's saved
+  key. A key saved before providers had separate items still loads for the provider it belonged to.
+  Surrounding quotes and a leading `Bearer` are removed; the key itself is unchanged.
+  The variable that wins depends on the provider in use: `OPENAI_API_KEY` for OpenAI,
+  `GEMINI_API_KEY` then `GOOGLE_API_KEY` for Gemini, and `ANTHROPIC_API_KEY` for Anthropic and
+  the Anthropic-compatible presets, including Custom. A blank variable falls back to that
+  provider's saved key. One provider's variable is not sent to another.
+- **Model:** type an id, or **Fetch models** and pick from the searchable list the provider returns.
+  The id saved is the one that list uses. OpenRouter's Messages list spells its auto router as
+  `anthropic/openrouter/auto[1m]`, and choosing OpenRouter rewrites the shorter `openrouter/auto`
+  hint to that id once the list is fetched. **Test** checks the key and that the chosen model is on
+  that list. OpenRouter's model list is public, so its key is also checked with
+  `GET https://openrouter.ai/api/v1/key`. The default model is `claude-haiku-5-5`.
+  `MIDAS_MODEL` wins when it is set.
+- **Base URL:** filled in by the provider. Editable only for a custom endpoint. A pasted address may
+  include `/v1` or `/v1/messages`; Midas strips those. OpenAI's preset address includes `/v1`; the
+  saved root is what remains, and requests go to `/v1/chat/completions`. Gemini's `/v1beta` is kept.
+  `MIDAS_BASE_URL` wins when it is set.
 
 Step limit and outline size are in `Sources/Midas/Config.swift`.
 
@@ -134,12 +166,13 @@ Accessibility with a device-management privacy profile.
 | `App.swift`, `AppDelegate.swift` | Menu-bar app and the listen → run → finish state machine |
 | `HotKey.swift` | Global hold/release hotkeys (Carbon, no permission needed) |
 | `Accessibility.swift` | Finds the window under the cursor, outlines its controls, executes actions |
-| `Agent.swift` | Claude tool-use loop: outline + command in, tool calls out |
+| `Agent.swift` | Tool-use loop: outline + command in, tool calls out |
 | `Safety.swift` | Which actions need confirmation, which apps are off limits |
 | `LocalCommands.swift` | Window commands that run without the model |
 | `Capture.swift` | Window screenshots for the vision fallback |
 | `Speech.swift` | Push-to-talk transcription, on-device when available |
 | `Overlay.swift`, `SetupWindow.swift` | Gold frame around the target window; first-run checklist |
+| `SettingsWindow.swift`, `Sources/MidasCore/` | Settings, and the provider presets, key cleanup, and OpenAI/Gemini translation |
 | `Brand.swift` | Brand colours, heading type, the spark, and the art in `Resources/Brand` |
 | `Gold.swift` | The metallic gold palette shared by all of the above |
 | `Wave.swift` | The dithered golden wave sent out from the notch when a command is locked in |
@@ -169,7 +202,7 @@ Accessibility with a device-management privacy profile.
   permanently. The first syllable can be clipped if you speak the instant you press.
 - **Web text fields** sometimes ignore `set_value`; the model is told to click and type instead.
 - **Privacy:** the pointed window's visible text, and a screenshot when the fallback is used, are
-  sent to the model API with each command (Anthropic, unless you set another Base URL).
+  sent to the model provider chosen in Settings with each command (Anthropic, unless you pick another).
 
 ## Website
 
