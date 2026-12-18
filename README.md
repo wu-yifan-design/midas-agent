@@ -21,10 +21,10 @@ hand icon in the menu bar → **Setup…**.
 
 Midas speaks the Anthropic Messages API. It needs a key for a provider that speaks that API. In
 **Settings…** (also **Set up…** on Setup's Model row): pick a provider, paste a key, fetch the models
-that provider offers, and choose one from the list. The key is stored in the Keychain. Anthropic is
-the default, and the default model is `claude-haiku-5-5`. `ANTHROPIC_API_KEY`, when set, still wins
-over the Keychain. Anything else that speaks the same API, including a LiteLLM proxy, is a Custom
-endpoint. `MIDAS_BASE_URL` sets that address from the environment.
+that provider offers, and choose one from the list. Each provider's key is stored on its own in the
+Keychain. Anthropic is the default, and the default model is `claude-haiku-5-5`. `ANTHROPIC_API_KEY`,
+when set, still wins over the Keychain. Anything else that speaks the same API, including a LiteLLM
+proxy, is a Custom endpoint. `MIDAS_BASE_URL` sets that address from the environment.
 
 ## Use
 
@@ -109,10 +109,17 @@ Menu-bar icon → **Settings…**
   provider's key page. These are vendors that publish an Anthropic Messages endpoint, which is the
   only API Midas speaks. An OpenAI-only endpoint needs a proxy that translates; point Custom at that
   proxy.
-- **API key:** pasted here and stored in the Keychain. Leave the field empty to keep the saved key.
+- **API key:** pasted here and stored in the Keychain for the provider you are editing. Switching
+  provider does not reuse another provider's key. Leave the field empty to keep that provider's saved
+  key. A key saved before providers had separate items still loads for the provider it belonged to.
+  Surrounding quotes and a leading `Bearer` are removed; the key itself is unchanged.
   `ANTHROPIC_API_KEY` wins when it is set.
 - **Model:** type an id, or **Fetch models** and pick from the searchable list the provider returns.
-  **Test** checks the key and that the chosen model is on that list. The default is `claude-haiku-5-5`.
+  The id saved is the one that list uses. OpenRouter's Messages list spells its auto router as
+  `anthropic/openrouter/auto[1m]`, and choosing OpenRouter rewrites the shorter `openrouter/auto`
+  hint to that id once the list is fetched. **Test** checks the key and that the chosen model is on
+  that list. OpenRouter's model list is public, so its key is also checked with
+  `GET https://openrouter.ai/api/v1/key`. The default model is `claude-haiku-5-5`.
   `MIDAS_MODEL` wins when it is set.
 - **Base URL:** filled in by the provider. Editable only for a custom endpoint. A pasted address may
   include `/v1` or `/v1/messages`; Midas strips those. `MIDAS_BASE_URL` wins when it is set.

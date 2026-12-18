@@ -219,14 +219,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         statusLabel = NSTextField(wrappingLabelWithString: "")
         statusLabel.font = Brand.sans(11)
         statusLabel.textColor = Brand.marble
-        statusLabel.frame = NSRect(x: fieldX, y: 68, width: fieldWidth, height: 36)
+        statusLabel.lineBreakMode = .byWordWrapping
+        statusLabel.maximumNumberOfLines = 3
+        statusLabel.cell?.wraps = true
+        statusLabel.cell?.isScrollable = false
+        (statusLabel.cell as? NSTextFieldCell)?.truncatesLastVisibleLine = true
+        statusLabel.preferredMaxLayoutWidth = fieldWidth
+        statusLabel.frame = NSRect(x: fieldX, y: 58, width: fieldWidth, height: 46)
         content.addSubview(statusLabel)
 
-        noteLabel = NSTextField(labelWithString: "")
+        noteLabel = NSTextField(wrappingLabelWithString: "")
         noteLabel.font = Brand.sans(11)
         noteLabel.textColor = Brand.quiet
-        noteLabel.lineBreakMode = .byTruncatingTail
-        noteLabel.frame = NSRect(x: margin, y: 46, width: width - 2 * margin, height: 16)
+        noteLabel.lineBreakMode = .byWordWrapping
+        noteLabel.maximumNumberOfLines = 2
+        noteLabel.preferredMaxLayoutWidth = width - 2 * margin
+        noteLabel.frame = NSRect(x: margin, y: 42, width: width - 2 * margin, height: 16)
         content.addSubview(noteLabel)
 
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
@@ -275,7 +283,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         layoutKeyField()
 
         keyField.stringValue = ""
-        keyField.placeholderString = Config.apiKey == nil ? "Paste your key" : "Leave empty to keep the saved key"
+        keyField.placeholderString = keyPlaceholder(for: preset)
         catalog = []
         modelField.stringValue = Config.model
         modelField.isEnabled = !Config.modelOverridden
@@ -312,9 +320,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         if Config.baseURLOverridden { active.append("MIDAS_BASE_URL") }
         if Config.modelOverridden { active.append("MIDAS_MODEL") }
         if active.isEmpty {
-            return "A saved key stays in the Keychain. Environment variables override Settings."
+            return "Each provider's key stays in the Keychain. Environment variables override Settings."
         }
         return "Overridden by " + active.joined(separator: ", ") + "."
+    }
+
+    private func keyPlaceholder(for preset: ProviderPreset) -> String {
+        if Config.keyOverridden { return "ANTHROPIC_API_KEY is set and overrides this" }
+        if Keychain.load(providerID: preset.id) != nil {
+            return "Leave empty to keep this provider's saved key"
+        }
+        return "Paste your key"
     }
 
     private func endpointBase() -> String {
@@ -322,9 +338,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     }
 
     private func keyForRequest() -> String? {
-        let typed = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = Config.normalizeAPIKey(keyField.stringValue)
         if !typed.isEmpty { return typed }
-        return Config.apiKey
+        if Config.keyOverridden { return Config.apiKey }
+        return Keychain.load(providerID: selectedPreset().id)
     }
 
     @objc private func providerChanged() {
@@ -346,6 +363,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         providerDetail.stringValue = preset.detail
         keyButton.isHidden = preset.keyPage == nil
         layoutKeyField()
+        keyField.stringValue = ""
+        keyField.placeholderString = keyPlaceholder(for: preset)
         catalog = []
         if !Config.modelOverridden, let suggested = preset.suggestedModel {
             modelField.stringValue = suggested
@@ -447,15 +466,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
                 self.statusLabel.stringValue = health.message
             case .models(let page):
                 self.catalog = page.models
-                self.applyFilter()
                 var text = "\(page.models.count) model\(page.models.count == 1 ? "" : "s")."
                 if page.truncated { text += " Showing the first pages." }
-                let chosen = self.modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                if page.models.contains(where: { $0.id == chosen }) {
-                    text += " \(chosen) is listed."
-                } else if !Config.modelOverridden {
-                    text += " Pick one, or type an id."
-                }
+                text += self.reconcileModel(with: page.models)
+                self.applyFilter()
                 self.statusLabel.stringValue = text
             }
         }
@@ -480,8 +494,35 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         Task { @MainActor [weak self] in
             let health = await Agent.checkConnection(apiKey: key, model: model, baseURL: base, modelsURL: modelsURL)
             guard let self, self.endRequest(id) else { return }
-            self.statusLabel.stringValue = health.message
+            if let listed = health.resolvedModel, !Config.modelOverridden {
+                self.modelField.stringValue = listed
+                self.revealChosen()
+                self.statusLabel.stringValue = "The key works. Using \(listed). Save to keep it."
+            } else {
+                self.statusLabel.stringValue = health.message
+            }
         }
+    }
+
+    /// Puts the list's own id in Model when the field holds a shorter form of one.
+    /// A hint the list does not contain is cleared. Anything else the user typed stays,
+    /// so an id the list omitted can still be saved. Returns the clause to append to the status.
+    private func reconcileModel(with models: [ListedModel]) -> String {
+        guard !Config.modelOverridden else { return "" }
+        let current = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let listed = Providers.listedID(matching: current, in: models) {
+            if listed != current {
+                modelField.stringValue = listed
+                return " Using \(listed)."
+            }
+            return " \(listed) is listed."
+        }
+        if current == selectedPreset().suggestedModel {
+            modelField.stringValue = ""
+            return " Pick one, or type an id."
+        }
+        if current.isEmpty { return " Pick one, or type an id." }
+        return " \(current) is not listed. Pick one, or type an id."
     }
 
     private func beginRequest() -> Int {
@@ -524,7 +565,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
                 return
             }
         }
-        let model = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var model = modelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !catalog.isEmpty, let listed = Providers.listedID(matching: model, in: catalog) {
+            model = listed
+        }
         if !Config.modelOverridden && model.isEmpty {
             statusLabel.stringValue = "Choose or type a model id."
             return
@@ -540,8 +584,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         if !Config.modelOverridden {
             Config.save(model: model)
         }
-        let newKey = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !newKey.isEmpty { Keychain.save(newKey) }
+        let newKey = Config.normalizeAPIKey(keyField.stringValue)
+        if !newKey.isEmpty { Keychain.save(newKey, providerID: preset.id) }
 
         ticket += 1
         onSaved()

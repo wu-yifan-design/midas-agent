@@ -15,15 +15,30 @@ struct ListedModelPage: Equatable, Sendable {
     var truncated: Bool
 }
 
+/// Whether a preset is the model's own maker or an aggregator.
+enum ProviderKind: String, Equatable, Sendable {
+    /// The model's own maker.
+    case vendor
+    /// One key, many makers' models.
+    case relay
+    case custom
+}
+
 /// A provider the user can pick without typing an address.
 ///
-/// Midas speaks the Anthropic Messages API and nothing else, so every preset here is a vendor
-/// that publishes that API. The addresses and the suggested model ids come from those vendors'
-/// own docs, not from another app's catalog. A vendor that only speaks OpenAI's API is left out:
-/// Custom still accepts any Messages-compatible address, including a proxy that translates.
+/// The shape is the part of a provider preset this app actually uses: an id and a name, whether
+/// it is a maker or a relay, the Anthropic Messages root, where its model list lives, where a key
+/// comes from, and a one-line note. Midas speaks that Messages API and nothing else, so a vendor
+/// that only speaks OpenAI's API is left out. Custom still accepts any Messages-compatible
+/// address, including a proxy that translates.
+///
+/// `suggestedModel` is only a hint until the list arrives. The id to save and send is the one the
+/// list returns. OpenRouter's Messages list does not contain `openrouter/auto`; that hint resolves
+/// to `anthropic/openrouter/auto[1m]`.
 struct ProviderPreset: Equatable {
     let id: String
     let name: String
+    let kind: ProviderKind
     /// Messages API root. Midas appends `/v1/messages`. Nil for Custom, where the user types it.
     let baseURL: String?
     /// Model list, when it is not `baseURL + /v1/models`.
@@ -34,6 +49,9 @@ struct ProviderPreset: Equatable {
     let suggestedModel: String?
     /// Where the vendor hands out keys. Nil for Custom.
     let keyPage: String?
+    /// A GET that tells a real key from a missing one, when the model list answers either way.
+    /// OpenRouter's list is public, so a 200 from it proves nothing about the key.
+    let keyCheckURL: String?
     let detail: String
 }
 
@@ -45,66 +63,82 @@ enum Providers {
         ProviderPreset(
             id: anthropicID,
             name: "Anthropic",
+            kind: .vendor,
             baseURL: Config.defaultBaseURL,
             modelsURL: nil,
             suggestedModel: Config.defaultModel,
             keyPage: "https://platform.claude.com/keys/api-keys",
+            keyCheckURL: nil,
             detail: "Claude models at api.anthropic.com."),
         ProviderPreset(
             id: "openrouter",
             name: "OpenRouter",
+            kind: .relay,
             baseURL: "https://openrouter.ai/api",
             modelsURL: nil,
             suggestedModel: "openrouter/auto",
             keyPage: "https://openrouter.ai/keys",
+            keyCheckURL: "https://openrouter.ai/api/v1/key",
             detail: "Many models, one key, through an Anthropic-compatible endpoint."),
         ProviderPreset(
             id: "deepseek",
             name: "DeepSeek",
+            kind: .vendor,
             baseURL: "https://api.deepseek.com/anthropic",
             modelsURL: nil,
             suggestedModel: "deepseek-flash",
             keyPage: "https://platform.deepseek.com/api_keys",
+            keyCheckURL: nil,
             detail: "DeepSeek's Anthropic-compatible API."),
         ProviderPreset(
             id: "kimi",
             name: "Kimi",
+            kind: .vendor,
             baseURL: "https://api.moonshot.ai/anthropic",
             modelsURL: "https://api.moonshot.ai/v1/models",
             suggestedModel: "kimi-k3",
             keyPage: "https://platform.kimi.ai/console/api-keys",
+            keyCheckURL: nil,
             detail: "Moonshot's global API. A key from the China site will not work here."),
         ProviderPreset(
             id: "kimi-cn",
             name: "Kimi (China)",
+            kind: .vendor,
             baseURL: "https://api.moonshot.cn/anthropic",
             modelsURL: "https://api.moonshot.cn/v1/models",
             suggestedModel: "kimi-k3",
             keyPage: "https://platform.kimi.com/console/api-keys",
+            keyCheckURL: nil,
             detail: "Moonshot's China API (api.moonshot.cn). Keys from this site only work here."),
         ProviderPreset(
             id: "zhipu",
             name: "Zhipu GLM",
+            kind: .vendor,
             baseURL: "https://open.bigmodel.cn/api/anthropic",
             modelsURL: "https://open.bigmodel.cn/api/paas/v4/models",
             suggestedModel: "glm-5.4",
             keyPage: "https://open.bigmodel.cn/usercenter/apikeys",
+            keyCheckURL: nil,
             detail: "Zhipu's Anthropic-compatible API."),
         ProviderPreset(
             id: "minimax",
             name: "MiniMax",
+            kind: .vendor,
             baseURL: "https://api.minimax.io/anthropic",
             modelsURL: nil,
             suggestedModel: "MiniMax-M4",
             keyPage: "https://platform.minimax.io/console/keys",
+            keyCheckURL: nil,
             detail: "MiniMax's Anthropic-compatible API."),
         ProviderPreset(
             id: customID,
             name: "Custom endpoint",
+            kind: .custom,
             baseURL: nil,
             modelsURL: nil,
             suggestedModel: nil,
             keyPage: nil,
+            keyCheckURL: nil,
             detail: "Any address that speaks the Anthropic Messages API, such as a LiteLLM proxy."),
     ]
 
@@ -139,6 +173,51 @@ enum Providers {
     /// List endpoint for an address, when a preset knows the Messages root does not serve one.
     static func modelsURL(forBase baseURL: String) -> String? {
         preset(matchingBase: baseURL)?.modelsURL
+    }
+
+    /// Key probe for an address, when a 200 from the model list would not mean the key is real.
+    static func keyCheckURL(forBase baseURL: String) -> String? {
+        preset(matchingBase: baseURL)?.keyCheckURL
+    }
+
+    /// The id to send for `typed`, once `models` is the list the endpoint actually returned.
+    ///
+    /// An exact id wins. Otherwise the hint and the listed id are the same model when, apart from
+    /// a leading `anthropic/` and a trailing context marker such as `[1m]`, they are equal.
+    /// OpenRouter's Messages list spells `openrouter/auto` as `anthropic/openrouter/auto[1m]`, and
+    /// that longer id is the one a Messages request accepts. Several matches prefer a
+    /// context-tagged id, then the shortest.
+    static func listedID(matching typed: String, in models: [ListedModel]) -> String? {
+        let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return nil }
+        if models.contains(where: { $0.id == typed }) { return typed }
+        let want = coreModelID(typed)
+        guard !want.isEmpty else { return nil }
+        let matches = models.map(\.id).filter { coreModelID($0) == want }
+        guard !matches.isEmpty else { return nil }
+        if matches.count == 1 { return matches[0] }
+        let tagged = matches.filter { $0.hasSuffix("]") }
+        let pool = tagged.isEmpty ? matches : tagged
+        return pool.min { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count < rhs.count }
+            return lhs < rhs
+        }
+    }
+
+    /// `anthropic/openrouter/auto[1m]` and `openrouter/auto` share this.
+    static func coreModelID(_ id: String) -> String {
+        var text = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasSuffix("]"), let open = text.lastIndex(of: "[") {
+            let marker = text[text.index(after: open)..<text.index(before: text.endIndex)]
+            if !marker.isEmpty, marker.allSatisfy({ $0.isLetter || $0.isNumber }) {
+                text = String(text[..<open])
+            }
+        }
+        let prefix = "anthropic/"
+        if text.lowercased().hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+        }
+        return text
     }
 
     /// Every word must appear in the name or the id, so "claude haiku" finds `claude-haiku-5-5`.

@@ -36,6 +36,13 @@ is clean), but nothing here records it being run. **Treat its behaviour as unver
 
 Not known to have been run, newest first:
 
+-2. **Provider setup corrections** (`Providers.swift`, `SettingsWindow.swift`, `Config.swift`,
+   `Agent.swift`): a fetched OpenRouter id replaces the `openrouter/auto` hint; the Settings status
+   wraps; a pasted key drops surrounding quotes and a leading `Bearer`; OpenRouter's key is probed
+   at `GET /api/v1/key` because its model list is public; each provider has its own Keychain item,
+   and the old shared item still loads for the provider it belonged to. Not compiled in the
+   environment that wrote it.
+
 -1. **The open-source cut**: the company gateway, `~/.netrc` lookup and `css` sign-in were removed
    (`GatewayLogin.swift` is gone; `Agent.checkConnection` and `ConnectionHealth` replace the gateway
    check; Setup's connection row and Settings were reworded). It compiles; the Setup row and a command
@@ -187,8 +194,12 @@ maintainers asking.
   serving the Anthropic Messages format at `/v1/messages` (for example a LiteLLM proxy). Settings offers
   presets for providers that publish that API (see `Providers`); Custom is any other such address.
   Midas does not translate OpenAI or Gemini requests. The key comes from `ANTHROPIC_API_KEY`, then the
-  Keychain (pasted in Settings). Default model: `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL`
-  still override the saved provider and model.
+  Keychain item for the saved provider (`api-key.<provider id>`). The older single item
+  `anthropic-api-key` still loads, and only for the provider it was saved with. A pasted key is trimmed,
+  unquoted, and stripped of a leading `Bearer`. The model id that is sent is the one the provider's
+  list returns; OpenRouter's Anthropic list uses ids such as `anthropic/openrouter/auto[1m]`, and its
+  key is checked at `GET /api/v1/key` because that list answers without a valid key. Default model:
+  `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL` still override the saved provider and model.
 - An auto-pilot's actions are logged after each check that acted (outcome `check`), as well as in
   full when it ends, so a quit mid-run does not lose them.
 - Never commit keys or anything from `~/Library/Logs/Midas`. The activity log contains what users

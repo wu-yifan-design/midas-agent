@@ -624,6 +624,7 @@ final class Agent: @unchecked Sendable {
         guard let host = url.host, !host.isEmpty else {
             throw MidasError("Invalid base URL: \(url.absoluteString)")
         }
+        let apiKey = Config.normalizeAPIKey(apiKey)
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -649,13 +650,20 @@ final class Agent: @unchecked Sendable {
     /// one page, and `after_id` is not their cursor.
     static func fetchModels(apiKey: String, baseURL: String, modelsURL: String? = nil) async -> ModelFetch {
         let base = Config.normalize(baseURL)
+        let key = Config.normalizeAPIKey(apiKey)
+        guard !key.isEmpty else { return .failed(.noKey()) }
+        if let check = Providers.keyCheckURL(forBase: base) {
+            if let failure = await keyProbeFailure(apiKey: key, url: check) {
+                return .failed(failure)
+            }
+        }
         do {
             var collected: [ListedModel] = []
             var seen = Set<String>()
             var after: String?
             var truncated = false
             for pageIndex in 0..<4 {
-                let request = try modelsRequest(apiKey: apiKey, baseURL: base, modelsURL: modelsURL,
+                let request = try modelsRequest(apiKey: key, baseURL: base, modelsURL: modelsURL,
                                                 after: after, pageIndex: pageIndex)
                 let (data, response) = try await URLSession.shared.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -723,30 +731,70 @@ final class Agent: @unchecked Sendable {
         return request
     }
 
+    /// GET that proves a key when the model list is public. OpenRouter documents
+    /// `GET /api/v1/key` with `Authorization: Bearer`: 401 when the key is missing or wrong,
+    /// 200 when it is good. The header is Bearer only; the Messages call still sends both.
+    /// Nil when the probe succeeded.
+    private static func keyProbeFailure(apiKey: String, url: String) async -> ConnectionHealth? {
+        guard let endpoint = URL(string: url), endpoint.host != nil else {
+            return ConnectionHealth(kind: .failed, message: "The key check address is not a URL.")
+        }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 || status == 403 { return .rejected() }
+            let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+            guard status == 200 else {
+                return ConnectionHealth(kind: .failed,
+                    message: "Could not verify the key (HTTP \(status)): \(errorDetail(json, data))")
+            }
+            if let problem = ModelListParser.failureMessage(in: json) {
+                if ModelListParser.looksLikeAuthFailure(problem) { return .rejected() }
+                return ConnectionHealth(kind: .failed, message: problem)
+            }
+            return nil
+        } catch {
+            let host = URL(string: url)?.host ?? url
+            return ConnectionHealth(kind: .unreachable, message:
+                "Could not reach \(host) to verify the key. (\(error.localizedDescription))")
+        }
+    }
+
     /// Checks the address and the key by listing models, and says what, if anything, is wrong
     /// in terms of what the user can do about it. `modelsURL` overrides the list endpoint; when
     /// nil, a known preset root supplies its own (Kimi and Zhipu do not list models on the
-    /// Messages path).
+    /// Messages path). A preset whose list is public is probed first, so a public list is not
+    /// reported as a working key.
     static func checkConnection(apiKey: String?, model: String, baseURL: String = Config.baseURL,
                                modelsURL: String? = nil) async -> ConnectionHealth {
         guard let apiKey else { return .noKey() }
+        let key = Config.normalizeAPIKey(apiKey)
+        guard !key.isEmpty else { return .noKey() }
         let base = Config.normalize(baseURL)
         let listURL = modelsURL ?? Providers.modelsURL(forBase: base)
-        switch await fetchModels(apiKey: apiKey, baseURL: base, modelsURL: listURL) {
+        switch await fetchModels(apiKey: key, baseURL: base, modelsURL: listURL) {
         case .failed(let health):
             return health
         case .models(let page):
-            if model.isEmpty {
+            let typed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if typed.isEmpty {
                 return ConnectionHealth(kind: .modelMissing, message: "The key works. Choose a model.")
             }
-            if page.models.contains(where: { $0.id == model }) {
-                return ConnectionHealth(kind: .ready, message: "Connected. Model \(model) is available.")
+            guard let listed = Providers.listedID(matching: typed, in: page.models) else {
+                return ConnectionHealth(kind: .modelMissing, message:
+                    "The key works, but this endpoint does not list \(typed). Pick a model from the list.")
             }
-            let ids = page.models.map(\.id)
-            let claude = ids.filter { $0.lowercased().contains("claude") }.sorted()
-            let shown = (claude.isEmpty ? ids.sorted() : claude).prefix(4).joined(separator: ", ")
-            return ConnectionHealth(kind: .modelMissing, message:
-                "The key works, but \(base) does not offer \(model). Pick another model in Settings (it offers \(shown), …).")
+            if listed == typed {
+                return ConnectionHealth(kind: .ready, message: "Connected. Model \(listed) is available.")
+            }
+            return ConnectionHealth(kind: .modelMissing,
+                message: "The key works. This endpoint lists \(typed) as \(listed).",
+                resolvedModel: listed)
         }
     }
 }
@@ -765,7 +813,8 @@ struct ConnectionHealth: Sendable {
         case noKey
         /// The API turned the key away: it is wrong, expired or revoked.
         case rejected
-        /// The key works, but the endpoint does not offer the model Midas is set to use.
+        /// The key was accepted, but the id to send is not the one asked about: it is missing,
+        /// or the list spells that hint differently (`resolvedModel`).
         case modelMissing
         /// The endpoint could not be reached: offline, a wrong address, or a blocked network.
         case unreachable
@@ -774,6 +823,9 @@ struct ConnectionHealth: Sendable {
 
     let kind: Kind
     let message: String
+    /// The list's id when `message` is about a hint that the list spells differently.
+    /// Nil when the id the caller asked about is already the one to send.
+    var resolvedModel: String? = nil
 
     static func noKey() -> ConnectionHealth {
         ConnectionHealth(kind: .noKey, message: "No API key yet. Set one up in Settings, or set ANTHROPIC_API_KEY.")
