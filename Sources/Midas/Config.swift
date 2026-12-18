@@ -104,7 +104,7 @@ enum Config {
     // MARK: Connection
 
     /// The model used when nothing else chooses one. Override with `MIDAS_MODEL` or in Settings.
-    static let defaultModel = "claude-haiku-5-5"
+    static let defaultModel = MidasDefaults.model
 
     /// Override with `MIDAS_MODEL=...` or in Settings.
     static var model: String {
@@ -117,11 +117,11 @@ enum Config {
         return defaultModel
     }
 
-    static let defaultBaseURL = "https://api.anthropic.com"
+    static let defaultBaseURL = MidasDefaults.baseURL
 
-    /// Where requests go: Anthropic's API by default, or any endpoint that speaks the Anthropic
-    /// Messages format at `<base>/v1/messages`, such as a LiteLLM proxy. Override with
-    /// `MIDAS_BASE_URL=...` or in Settings.
+    /// Where requests go. Anthropic, OpenAI, and Google Gemini are spoken directly; any other
+    /// address, including a LiteLLM proxy, is an Anthropic Messages endpoint at `<base>/v1/messages`.
+    /// Override with `MIDAS_BASE_URL=...` or in Settings.
     static var baseURL: String {
         normalize(ProcessInfo.processInfo.environment["MIDAS_BASE_URL"]
             ?? UserDefaults.standard.string(forKey: "baseURL")
@@ -153,13 +153,9 @@ enum Config {
     }
 
     /// Accepts whatever the user pasted: trailing slashes, `/v1`, or the full `/v1/messages` path.
+    /// Gemini's `/v1beta` is left as it is. See `EndpointURL`.
     static func normalize(_ url: String) -> String {
-        var base = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        for suffix in ["/v1/messages", "/v1"] where base.hasSuffix(suffix) {
-            base.removeLast(suffix.count)
-        }
-        return base.isEmpty ? defaultBaseURL : base
+        EndpointURL.normalize(url, fallback: defaultBaseURL)
     }
 
     static func save(baseURL: String, providerID: String) {
@@ -183,47 +179,18 @@ enum Config {
     /// The key itself is not rewritten. A value that is only the scheme comes back empty.
     /// One key per provider, so a paste is not split into several keys.
     static func normalizeAPIKey(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        text = stripKeyQuotes(text)
-        while let rest = strippingBearerPrefix(text) {
-            text = stripKeyQuotes(rest.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return text
-    }
-
-    private static let keyQuoteCharacters = CharacterSet(charactersIn: "\"'`")
-
-    private static func stripKeyQuotes(_ text: String) -> String {
-        text.trimmingCharacters(in: keyQuoteCharacters)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// `Bearer`, any capitalization, only when it is its own word in front of the key.
-    /// The scheme alone (`Bearer` or `Bearer `) comes back empty so it is not sent as a key.
-    private static func strippingBearerPrefix(_ text: String) -> String? {
-        guard text.count >= 6, text.prefix(6).lowercased() == "bearer" else { return nil }
-        let rest = text.dropFirst(6)
-        if rest.isEmpty { return "" }
-        guard let first = rest.first, first.isWhitespace else { return nil }
-        return String(rest)
+        APIKey.normalize(raw)
     }
 
     /// Key lookup order: `ANTHROPIC_API_KEY`, then the Keychain item for the saved provider.
     /// The environment variable still wins for every provider when it is set.
     static var apiKey: String? {
-        if let key = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"] {
-            let clean = normalizeAPIKey(key)
-            if !clean.isEmpty { return clean }
-        }
         let id = providerID.isEmpty ? legacyKeyOwner() : providerID
-        return Keychain.load(providerID: id)
+        return Keychain.load(
+            environment: ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"],
+            providerID: id
+        )
     }
-}
-
-struct MidasError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
 }
 
 enum Keychain {
@@ -231,12 +198,7 @@ enum Keychain {
     /// The single account used before each provider kept its own key. Still read, and only for
     /// the provider that key was saved with (`Config.legacyKeyOwner`). It is not deleted, so an
     /// older build can still find it.
-    static let legacyAccount = "anthropic-api-key"
-
-    private static func account(forProvider id: String) -> String {
-        let id = id.isEmpty ? Providers.anthropicID : id
-        return "api-key." + id
-    }
+    static let legacyAccount = ProviderKeyStore.legacyAccount
 
     private static func query(account: String) -> [String: Any] {
         [
@@ -267,14 +229,19 @@ enum Keychain {
     /// The key saved for `providerID`, or the legacy key when this provider is the one it was
     /// saved for. A legacy key is copied into that provider's own item the first time it is read.
     /// Another provider does not see it: switching providers never reuses a key the user did not
-    /// paste for that provider.
+    /// paste for that provider. `environment`, when it normalizes to a key, wins over both.
+    static func load(environment: String?, providerID: String) -> String? {
+        ProviderKeyStore.load(
+            environment: environment,
+            providerID: providerID,
+            legacyOwner: Config.legacyKeyOwner(),
+            read: { read(account: $0) },
+            write: { account, key in write(account: account, key) }
+        )
+    }
+
     static func load(providerID: String) -> String? {
-        let id = providerID.isEmpty ? Providers.anthropicID : providerID
-        if let own = cleaned(read(account: account(forProvider: id))) { return own }
-        guard id == Config.legacyKeyOwner() else { return nil }
-        guard let legacy = cleaned(read(account: legacyAccount)) else { return nil }
-        write(account: account(forProvider: id), legacy)
-        return legacy
+        load(environment: nil, providerID: providerID)
     }
 
     static func load() -> String? {
@@ -285,7 +252,7 @@ enum Keychain {
     static func save(_ key: String, providerID: String) {
         let clean = Config.normalizeAPIKey(key)
         guard !clean.isEmpty else { return }
-        write(account: account(forProvider: providerID), clean)
+        write(account: ProviderKeyStore.account(forProvider: providerID), clean)
     }
 
     static func save(_ key: String) {
@@ -293,9 +260,4 @@ enum Keychain {
         save(key, providerID: id)
     }
 
-    private static func cleaned(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let clean = Config.normalizeAPIKey(raw)
-        return clean.isEmpty ? nil : clean
-    }
 }
