@@ -1,0 +1,8 @@
+# Static hosting on Cloudflare Workers: everything in public/ is served as-is.
+# Any static host works too (GitHub Pages, Netlify, `python3 -m http.server -d public`);
+# this file is only needed for `npm run dev` and `npm run deploy`.
+name = "midas-site"
+compatibility_date = "2026-06-06"
+
+[assets]
+directory = "./public"

@@ -1,0 +1,244 @@
+import AppKit
+import ApplicationServices
+
+/// Runs auto-pilots: sustained tasks that keep watching one window and act when it changes.
+/// Each marks its window with a gold frame and a notch showing the task, its status and a stop button.
+///
+/// An auto-pilot only wakes the model when the window's contents change, backs off while there is
+/// nothing to do, and stops itself at a time limit and a model-call limit (see Config).
+@MainActor
+final class AutopilotManager {
+    struct Session {
+        let id: Int
+        let target: Target
+        let goal: String
+        let agent: Agent
+        let notch: WindowNotch
+        let glow: AutopilotFrame
+        let started: Date
+        let task: Task<Void, Never>
+        var status: String
+    }
+
+    private(set) var sessions: [Session] = []
+    private var nextID = 1
+    private var actingIDs: Set<Int> = []
+    private var ticker: Timer?
+    private var ticks = 0
+    /// Where each session's window was last seen, so the notch and frame move only when it does.
+    private var placed: [Int: CGRect] = [:]
+
+    // Wiring supplied by the app.
+    /// True when no foreground command or prompt is in the way.
+    var isIdle: () -> Bool = { true }
+    var confirm: (Safety.Risk, Target) async -> Bool = { _, _ in false }
+    var ask: (String, [String], Target) async -> String? = { _, _, _ in nil }
+    var screenDescription: (CGRect) -> String = { _ in "" }
+    /// Sessions were added or removed.
+    var onChange: () -> Void = {}
+    /// An auto-pilot ended: goal, app name, result, start time, actions taken.
+    var onFinished: (String, String, String, Date, [[String: Any]]) -> Void = { _, _, _, _, _ in }
+
+    /// An auto-pilot finished one look at its window and did something: goal, app name, and the
+    /// actions of that look alone. Recorded as it happens, because the full record is only written
+    /// when the auto-pilot ends, and is lost if Midas quits before then.
+    var onChecked: (String, String, [[String: Any]]) -> Void = { _, _, _ in }
+    /// How many of each session's actions have been reported through `onChecked`.
+    private var reported: [Int: Int] = [:]
+
+    /// True while any auto-pilot is talking to the model or acting. Foreground commands wait for it.
+    var isActing: Bool { !actingIDs.isEmpty }
+
+    func start(_ request: AutopilotRequest, agent: Agent, target: Target) {
+        stop(window: target.window, reason: "Replaced by a new auto-pilot")
+        if sessions.count >= Config.maxAutopilots, let oldest = sessions.first {
+            end(oldest.id, "Stopped: too many auto-pilots at once")
+        }
+
+        let id = nextID
+        nextID += 1
+        let frame = axFrame(target.window) ?? target.frame
+        let notch = WindowNotch()
+        notch.onStop = { [weak self] in self?.end(id, "Stopped by you") }
+        let glow = AutopilotFrame()
+
+        let hooks = AgentHooks(
+            status: { [weak self] text in
+                Task { @MainActor [weak self] in self?.setStatus(id, text) }
+            },
+            action: { [weak self] text in
+                Task { @MainActor [weak self] in self?.setAction(id, text) }
+            },
+            frame: { _ in },
+            confirm: { [weak self] risk in
+                await self?.requestPermission(risk, target) ?? false
+            },
+            ask: { [weak self] question, options in
+                await self?.requestAnswer(question, options, target)
+            },
+            offerAutopilot: { _ in false },
+            stopAutopilot: { [weak self] in
+                await self?.endFromModel(id) ?? false
+            }
+        )
+        let control = WatchControl(
+            begin: { [weak self] in
+                await self?.beginActing(id) ?? false
+            },
+            end: { [weak self] in
+                await self?.endActing(id)
+            }
+        )
+
+        let goal = request.goal
+        let interval = request.interval
+        let screen = screenDescription(frame)
+        let task = Task { @MainActor [weak self] in
+            let result = await agent.watch(target: target, goal: goal, interval: interval, screen: screen,
+                                           hooks: hooks, control: control)
+            self?.end(id, result)
+        }
+
+        let session = Session(id: id, target: target, goal: goal, agent: agent, notch: notch, glow: glow,
+                              started: Date(), task: task, status: "Watching")
+        sessions.append(session)
+        placed[id] = frame
+        // The actions so far belong to the command that started it, which records them itself.
+        reported[id] = agent.steps.count
+        // The frame goes just above the window and the notch just above the frame. Both stacked
+        // on the window itself would leave the notch underneath, since each lands directly on it.
+        glow.show(over: frame, above: target.windowID)
+        notch.show(.watching, title: "Auto-pilot", status: session.status, context: goal,
+                   caption: caption(for: session), over: frame, floating: false, above: glow.windowNumber,
+                   canStop: true, emphasized: true)
+        startTicker()
+        onChange()
+    }
+
+    /// Stops the auto-pilot on a window. Returns false when there was none.
+    @discardableResult
+    func stop(window: AXUIElement, reason: String) -> Bool {
+        guard let session = sessions.first(where: { CFEqual($0.target.window, window) }) else { return false }
+        end(session.id, reason)
+        return true
+    }
+
+    func stopAll(reason: String) {
+        for session in sessions { end(session.id, reason) }
+    }
+
+    // MARK: Internals
+
+    private func end(_ id: Int, _ result: String) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let session = sessions.remove(at: index)
+        actingIDs.remove(id)
+        placed[id] = nil
+        reported[id] = nil
+        session.task.cancel()
+        session.glow.finish()
+        session.notch.finish(result, mode: result.hasPrefix("Done") ? .done : .waiting)
+        onFinished(session.goal, session.target.appName, result, session.started, session.agent.steps)
+        if sessions.isEmpty {
+            ticker?.invalidate()
+            ticker = nil
+        }
+        onChange()
+    }
+
+    private func endFromModel(_ id: Int) -> Bool {
+        guard sessions.contains(where: { $0.id == id }) else { return false }
+        end(id, "Stopped")
+        return true
+    }
+
+    /// Checks that nothing else is driving the Mac and claims the turn, in one step on the main actor.
+    private func beginActing(_ id: Int) -> Bool {
+        guard isIdle(), actingIDs.isEmpty, sessions.contains(where: { $0.id == id }) else { return false }
+        actingIDs.insert(id)
+        showActing(id, true)
+        return true
+    }
+
+    private func endActing(_ id: Int) {
+        actingIDs.remove(id)
+        showActing(id, false)
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        let steps = session.agent.steps
+        let seen = reported[id] ?? 0
+        reported[id] = steps.count
+        // The agent drops its oldest actions past a limit, so the count can fall behind.
+        let fresh = steps.count >= seen ? Array(steps[seen...]) : steps
+        if !fresh.isEmpty { onChecked(session.goal, session.target.appName, fresh) }
+    }
+
+    /// The window shows whether its auto-pilot is only watching or has taken the controls.
+    private func showActing(_ id: Int, _ acting: Bool) {
+        guard let session = sessions.first(where: { $0.id == id }) else { return }
+        session.notch.setMode(acting ? .working : .watching)
+        session.glow.setActing(acting)
+    }
+
+    private func setStatus(_ id: Int, _ text: String) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[index].status = text
+        sessions[index].notch.setStatus(text)
+    }
+
+    private func setAction(_ id: Int, _ text: String) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[index].status = text
+        sessions[index].notch.setAction(text)
+    }
+
+    private func requestPermission(_ risk: Safety.Risk, _ target: Target) async -> Bool {
+        await confirm(risk, target)
+    }
+
+    private func requestAnswer(_ question: String, _ options: [String], _ target: Target) async -> String? {
+        await ask(question, options, target)
+    }
+
+    /// The small print in the notch's panel: how long it has run and when it stops by itself.
+    private func caption(for session: Session) -> String {
+        let minutes = Int(Date().timeIntervalSince(session.started) / 60)
+        let limit = Int(Config.autopilotMaxSeconds / 60)
+        let elapsed = minutes < 1 ? "Just started" : "Running \(minutes) min"
+        return "\(elapsed) · stops itself after \(limit) min"
+    }
+
+    /// Twenty times a second: keep each notch and frame on its window, and off screen when the
+    /// window is. Once a second: refresh the details and the stacking order.
+    private func startTicker() {
+        guard ticker == nil else { return }
+        ticker = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.tick() }
+        }
+    }
+
+    private func tick() {
+        ticks += 1
+        let slow = ticks % 20 == 0
+        for session in sessions {
+            guard let place = WindowPicker.place(of: session.target.windowID), place.onScreen else {
+                session.notch.setVisible(false)
+                session.glow.setVisible(false)
+                continue
+            }
+            session.glow.setVisible(true)
+            session.notch.setVisible(true)
+            if placed[session.id] != place.frame {
+                placed[session.id] = place.frame
+                session.glow.place(over: place.frame)
+                session.notch.place(over: place.frame)
+            }
+            if slow {
+                session.notch.setCaption(caption(for: session))
+                // Raising the window puts it above its own frame and notch; put them back,
+                // frame first, because the notch is stacked on the frame.
+                session.glow.restack()
+                session.notch.restack()
+            }
+        }
+    }
+}

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Midas — the window agent for macOS</title>
+    <meta
+      name="description"
+      content="Midas is your macOS window agent. Point at any window, hold a hotkey and say what you want. It carries it out, and auto-pilots the long sessions."
+    />
+    <meta name="theme-color" content="#070707" />
+    <!-- In a tab, the spark alone, as in the app's menu bar: the app icon's hand is lost at
+         that size. The larger home-screen icon is the app's own (Resources/AppIcon.png in
+         the app's source). -->
+    <link rel="icon" href="assets/spark-64.png" type="image/png" />
+    <link rel="apple-touch-icon" href="assets/app-icon-180.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Upright:wght@400;500;600&family=Inter:wght@400;500;600&family=La+Belle+Aurora&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="preload" href="assets/hand.webp" as="image" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+
+  <body class="is-dormant">
+    <header class="top">
+      <a class="top__brand" href="#hero" aria-label="Midas, back to top">
+        <span class="pixels" aria-hidden="true"><i></i><i></i><i></i></span>
+        Midas Agent
+      </a>
+      <nav class="top__nav" aria-label="Page">
+        <a href="#how" data-wake>How to use</a>
+        <a href="#download" data-wake class="top__dl">Download</a>
+      </nav>
+    </header>
+
+    <main>
+      <!-- The stage. The canvas draws the wordmark, the hand and the wave over this section;
+           the <img> wordmark underneath gives it its place in the layout and is what shows
+           when WebGL is not available. -->
+      <section class="hero" id="hero">
+        <canvas class="hero__canvas" id="stage" aria-hidden="true"></canvas>
+
+        <div class="hero__inner">
+          <div class="lockup">
+            <div class="aura" aria-hidden="true">
+              <svg class="aura__rays" id="rays" viewBox="-500 -500 1000 1000"></svg>
+            </div>
+            <h1 class="wordmark" id="wordmark">
+              <img src="assets/wordmark.svg" alt="Midas" width="412" height="143" />
+            </h1>
+            <img class="lockup__agent" src="assets/agent.svg" alt="Agent" width="308" height="103" />
+            <span class="lockup__cross" aria-hidden="true"></span>
+            <span class="lockup__dots pixels" aria-hidden="true"><i></i><i></i><i></i></span>
+          </div>
+
+          <p class="myth">King Midas touched a thing, and it turned to gold.</p>
+
+          <button class="touch" id="touch" type="button">
+            <span class="pixels" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="touch__mouse">Click to give it the touch</span>
+            <span class="touch__tap">Tap to give it the touch</span>
+          </button>
+
+          <div class="reveal" id="reveal">
+            <div class="reveal__body">
+              <h2 class="display">You point at a window, and it’s done.</h2>
+              <div class="cta">
+                <a class="btn" href="https://github.com/OWNER/midas">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2M4.4 6.6 8 10.2l3.6-3.6M2.5 13.5h11" /></svg>
+                  Get Midas on GitHub
+                </a>
+                <a class="link" href="#how">See how to use it</a>
+              </div>
+              <p class="meta">Version 0.1 <span>:</span> macOS 14 or later <span>:</span> Open source, MIT</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="how" id="how">
+        <div class="how__grid">
+          <!-- The guide is its own heading: the four steps are the large type, and the one
+               being shown is open. The order is the app's: it takes the window under the
+               cursor at the moment the hotkey goes down. -->
+          <div class="guide">
+            <p class="label"><span>:</span> How to use <span>:</span></p>
+            <p class="guide__lede">
+              Midas is your macOS window agent. It does the clicking and typing in whatever
+              window you point at, and stays on auto-pilot through the long sessions.
+            </p>
+            <ol class="steps" id="steps">
+              <li>
+                <button class="step" type="button" data-step="0">
+                  <span class="step__n">#1</span>
+                  <span class="step__t">Point at a window.</span>
+                  <span class="step__more"><span class="step__d">
+                    Rest the cursor on the window you want something done in. Nothing to open,
+                    no app to switch to.
+                  </span></span>
+                </button>
+              </li>
+              <li>
+                <button class="step" type="button" data-step="1">
+                  <span class="step__n">#2</span>
+                  <span class="step__t">Hold the hotkey.</span>
+                  <span class="step__more"><span class="step__d">
+                    <kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd> That window gets a gold frame and a
+                    notch that says it is listening. Move to another window and the frame follows.
+                  </span></span>
+                </button>
+              </li>
+              <li>
+                <button class="step" type="button" data-step="2">
+                  <span class="step__n">#3</span>
+                  <span class="step__t">Say it, and let go.</span>
+                  <span class="step__more"><span class="step__d">
+                    Midas reads the window’s buttons, menus and fields and carries the command
+                    out. Anything risky, like delete or send, asks first.
+                  </span></span>
+                </button>
+              </li>
+              <li>
+                <button class="step" type="button" data-step="3">
+                  <span class="step__n">#4</span>
+                  <span class="step__t">Or leave it running.</span>
+                  <span class="step__more"><span class="step__d">
+                    Ask for something that lasts and Midas offers an auto-pilot: it keeps watch
+                    over that window for up to 30 minutes while you get on with something else.
+                  </span></span>
+                </button>
+              </li>
+            </ol>
+          </div>
+
+          <!-- A staged window that plays the four steps. Everything in it is made up. -->
+          <div class="demo" id="demo" aria-hidden="true">
+            <div class="demo__desk">
+              <div class="win" id="win">
+                <div class="win__bar">
+                  <span class="win__lights"><i></i><i></i><i></i></span>
+                  <span class="win__title">Requests</span>
+                </div>
+                <ul class="win__rows" id="rows"></ul>
+
+                <div class="win__glow"></div>
+                <div class="win__frame"></div>
+                <div class="win__wave"></div>
+
+                <div class="win__top">
+                  <div class="notch" id="notch">
+                    <span class="notch__icon"></span>
+                    <span class="notch__text" id="notchText"></span>
+                    <span class="notch__stop"><i></i></span>
+                  </div>
+                </div>
+
+                <div class="card" id="card">
+                  <p class="card__t"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4c.9 6.6 3.8 10.2 12 12-8.2 1.8-11.1 5.4-12 12-.9-6.6-3.8-10.2-12-12 8.2-1.8 11.1-5.4 12-12z" /></svg>Auto-pilot</p>
+                  <p class="card__q">Start auto-pilot on this Requests window?</p>
+                  <p class="card__d">
+                    Accept requests as they come in. Midas keeps watching the window and acts
+                    when needed, for up to 30 minutes. Risky actions still ask first.
+                  </p>
+                  <div class="card__btns"><span id="cardYes">Start auto-pilot</span><span>Not now</span></div>
+                  <p class="card__hint">Return allows · Esc skips · or hold ⌃⌥Space and say yes, no or always</p>
+                </div>
+              </div>
+
+              <svg class="demo__cursor" id="cursor" viewBox="0 0 20 24">
+                <path d="M2 1.5v18.2l4.7-4.2 3 7 3.1-1.3-3-6.9h6.6z" />
+              </svg>
+            </div>
+
+            <div class="demo__foot">
+              <span class="keys" id="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd class="keys__space">Space</kbd></span>
+              <span class="demo__say" id="say"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="closing" id="download">
+        <img class="closing__bust" src="assets/bust.webp" alt="" width="928" height="1152" loading="lazy" />
+        <div class="closing__text">
+          <img class="closing__icon" src="assets/app-icon.webp" alt="The Midas app icon" width="128" height="128" loading="lazy" />
+          <p class="label"><span>:</span> Download <span>:</span></p>
+          <h2 class="display">Give every window the golden touch.</h2>
+          <div class="cta">
+            <a class="btn" href="https://github.com/OWNER/midas">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2M4.4 6.6 8 10.2l3.6-3.6M2.5 13.5h11" /></svg>
+              Get Midas on GitHub
+            </a>
+          </div>
+          <p class="meta">Version 0.1 <span>:</span> macOS 14 or later <span>:</span> Open source, MIT</p>
+          <ul class="notes">
+            <li>Midas is built from source: clone the repository and run <code>./build.sh</code>. It needs macOS 14 or later and Xcode or the command-line tools.</li>
+            <li>The first launch opens Setup: one sheet for Accessibility, Microphone and Speech Recognition, which also checks your API key.</li>
+            <li>Delete, send, pay and the like ask first. Password fields are never read or filled.</li>
+            <li>With each command, the visible text of the window you point at goes to the model API you configure (Anthropic's, unless you point it elsewhere), with a screenshot when the window exposes no controls.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Midas 0.1</span>
+      <p class="foot__made">Open source under the MIT licence</p>
+      <a href="https://github.com/OWNER/midas">GitHub</a>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

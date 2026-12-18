@@ -1,0 +1,18 @@
+{
+  "name": "midas-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "bundle": "esbuild web/main.js --bundle --minify --format=esm --target=es2022 --outfile=public/app.js",
+    "dev": "npm run bundle && wrangler dev",
+    "deploy": "npm run bundle && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.89.0",
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0"
+  },
+  "description": "Launch site for Midas, the macOS window agent."
+}

@@ -1,0 +1,17 @@
+# Build output
+.build/
+build/
+*.dSYM/
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Never commit credentials or logs
+.netrc
+*.p12
+*.pem
+activity.jsonl
