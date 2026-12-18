@@ -141,10 +141,12 @@ over to `website/web/glsl.js`. `website/public/app.js` is built from `website/we
 | `Notch.swift` | `WindowNotch`: black notch hanging from a window's top edge. One row (the command on the left, the status on the right, the stop button), a panel under the pointer (the request in full, the current action and step count), and gold when a command is done |
 | `AutopilotFrame.swift` | Shader-drawn gold line and pulsing fine-dither glow around a window on auto-pilot |
 | `Autopilot.swift` | `AutopilotManager`: sessions, notches and frames, acting lock |
-| `SetupWindow.swift` | First-run permission checklist |
+| `SetupWindow.swift` | First-run permission checklist. Its Model row opens Settings |
+| `SettingsWindow.swift` | Hotkey, speech, excluded apps, and the model connection (provider, key, fetched model list) |
+| `Providers.swift` | Provider presets that speak the Anthropic Messages API, model-list parsing, search |
 | `ActivityLog.swift` | Local JSONL log of every command |
 | `Diagnose.swift` | Developer aid run in place of the app: the outline report behind `--diagnose-outline` |
-| `Config.swift` | Settings, limits, base URL, key lookup (environment, Keychain) |
+| `Config.swift` | Settings, limits, base URL, provider id, key lookup (environment, Keychain) |
 
 How a command flows: hotkey down → `beginListening` (speech starts, gold frame follows the cursor)
 → hotkey up → `execute` → local command if `LocalCommand.match` hits, else `Agent.run` on a
@@ -182,8 +184,11 @@ maintainers asking.
 ## Model access
 
 - Requests go to `Config.baseURL`, which defaults to `https://api.anthropic.com` and can be any endpoint
-  serving the Anthropic Messages format at `/v1/messages` (for example a LiteLLM proxy). The key comes
-  from `ANTHROPIC_API_KEY`, then the Keychain (pasted in Settings). Default model: `claude-haiku-5-5`.
+  serving the Anthropic Messages format at `/v1/messages` (for example a LiteLLM proxy). Settings offers
+  presets for providers that publish that API (see `Providers`); Custom is any other such address.
+  Midas does not translate OpenAI or Gemini requests. The key comes from `ANTHROPIC_API_KEY`, then the
+  Keychain (pasted in Settings). Default model: `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL`
+  still override the saved provider and model.
 - An auto-pilot's actions are logged after each check that acted (outcome `check`), as well as in
   full when it ends, so a quit mid-run does not lose them.
 - Never commit keys or anything from `~/Library/Logs/Midas`. The activity log contains what users

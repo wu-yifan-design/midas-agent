@@ -26,13 +26,15 @@ final class SetupWindow: NSObject, NSWindowDelegate {
              button: "Grant…"),
         Item(title: "Model API",
              detail: "Not tested yet.",
-             button: "Test"),
+             button: "Set up…"),
     ]
     private let connectionRow = 4
     private let speechRow = 2
 
     /// Supplied by the app: one line saying which speech engine is in use.
     var speechStatus: () -> String = { "" }
+    /// Opens Settings on the model connection. The Model row's button.
+    var openSettings: () -> Void = {}
 
     private var window: NSWindow?
     private var statusLabels: [NSTextField] = []
@@ -184,7 +186,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
 
         let privacy = NSTextField(wrappingLabelWithString:
             "What leaves this Mac: when you run a command, the visible text of the window you pointed at "
-            + "(and a screenshot, if it has no readable controls) is sent to the model API (Anthropic, unless you set another address in Settings) with your "
+            + "(and a screenshot, if it has no readable controls) is sent to the model provider you chose in Settings with your "
             + "command. Speech is transcribed on this Mac when on-device recognition is available; "
             + "otherwise Apple's servers transcribe it. Midas keeps a local activity log in "
             + "~/Library/Logs/Midas and asks before risky actions such as delete, send or pay.")
@@ -249,7 +251,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
             CGRequestScreenCaptureAccess()
             openPrivacyPane("Privacy_ScreenCapture")
         default:
-            testConnection()
+            openSettings()
         }
     }
 
@@ -261,6 +263,12 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Runs the connection check again. No-op until the window is on screen.
+    func retestConnection() {
+        guard window?.isVisible == true else { return }
+        testConnection()
     }
 
     private func testConnection() {

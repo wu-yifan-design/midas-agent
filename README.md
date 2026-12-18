@@ -19,10 +19,12 @@ The Setup window opens on first launch. It shows each permission with a live sta
 grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
 hand icon in the menu bar → **Setup…**.
 
-Midas needs an Anthropic API key. Either export `ANTHROPIC_API_KEY` before launching, or paste the key
-in **Settings…**, which stores it in your Keychain. To use another endpoint that speaks the Anthropic
-Messages format (for example a LiteLLM proxy), set its address as the Base URL in Settings or with
-`MIDAS_BASE_URL`.
+Midas speaks the Anthropic Messages API. It needs a key for a provider that speaks that API. In
+**Settings…** (also **Set up…** on Setup's Model row): pick a provider, paste a key, fetch the models
+that provider offers, and choose one from the list. The key is stored in the Keychain. Anthropic is
+the default, and the default model is `claude-haiku-5-5`. `ANTHROPIC_API_KEY`, when set, still wins
+over the Keychain. Anything else that speaks the same API, including a LiteLLM proxy, is a Custom
+endpoint. `MIDAS_BASE_URL` sets that address from the environment.
 
 ## Use
 
@@ -91,7 +93,8 @@ To force the classic engine: `defaults write com.midas.prototype classicSpeech -
   "No visible change" tells it the action did not work, so it tries another way.
 - **Follow-ups.** A second command on the same window continues that window's conversation.
 - **Setup window, settings and recent commands** in the menu. Settings cover the hotkey, speech
-  language, excluded apps, the confirmation switch, base URL, key and model.
+  language, excluded apps, the confirmation switch, and the model connection: a provider, its key,
+  and a model chosen from the list the provider returns.
 
 ## Settings
 
@@ -101,9 +104,18 @@ Menu-bar icon → **Settings…**
 - **Speech language:** a locale id such as `en-US` or `zh-CN`; empty uses the system language.
 - **Excluded apps:** comma-separated app names Midas will not touch.
 - **Risky actions:** turn the confirmation step off (not recommended).
-- **Base URL / API key / Model:** default to `https://api.anthropic.com`, the `ANTHROPIC_API_KEY`
-  environment variable (else the Keychain) and `claude-haiku-5-5`. A key pasted here is stored in the
-  Keychain; the environment variable wins when both are set.
+- **Provider:** Anthropic (the default), OpenRouter, DeepSeek, Kimi, Kimi (China), Zhipu GLM,
+  MiniMax, or a custom endpoint. Choosing one fills in its address. **Get a key…** opens that
+  provider's key page. These are vendors that publish an Anthropic Messages endpoint, which is the
+  only API Midas speaks. An OpenAI-only endpoint needs a proxy that translates; point Custom at that
+  proxy.
+- **API key:** pasted here and stored in the Keychain. Leave the field empty to keep the saved key.
+  `ANTHROPIC_API_KEY` wins when it is set.
+- **Model:** type an id, or **Fetch models** and pick from the searchable list the provider returns.
+  **Test** checks the key and that the chosen model is on that list. The default is `claude-haiku-5-5`.
+  `MIDAS_MODEL` wins when it is set.
+- **Base URL:** filled in by the provider. Editable only for a custom endpoint. A pasted address may
+  include `/v1` or `/v1/messages`; Midas strips those. `MIDAS_BASE_URL` wins when it is set.
 
 Step limit and outline size are in `Sources/Midas/Config.swift`.
 
@@ -140,6 +152,7 @@ Accessibility with a device-management privacy profile.
 | `Capture.swift` | Window screenshots for the vision fallback |
 | `Speech.swift` | Push-to-talk transcription, on-device when available |
 | `Overlay.swift`, `SetupWindow.swift` | Gold frame around the target window; first-run checklist |
+| `SettingsWindow.swift`, `Providers.swift` | Settings, and the provider presets, model-list parsing and search |
 | `Brand.swift` | Brand colours, heading type, the spark, and the art in `Resources/Brand` |
 | `Gold.swift` | The metallic gold palette shared by all of the above |
 | `Wave.swift` | The dithered golden wave sent out from the notch when a command is locked in |
@@ -169,7 +182,7 @@ Accessibility with a device-management privacy profile.
   permanently. The first syllable can be clipped if you speak the instant you press.
 - **Web text fields** sometimes ignore `set_value`; the model is told to click and type instead.
 - **Privacy:** the pointed window's visible text, and a screenshot when the fallback is used, are
-  sent to the model API with each command (Anthropic, unless you set another Base URL).
+  sent to the model provider chosen in Settings with each command (Anthropic, unless you pick another).
 
 ## Website
 

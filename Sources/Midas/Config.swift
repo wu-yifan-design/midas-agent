@@ -103,11 +103,18 @@ enum Config {
 
     // MARK: Connection
 
+    /// The model used when nothing else chooses one. Override with `MIDAS_MODEL` or in Settings.
+    static let defaultModel = "claude-haiku-5-5"
+
     /// Override with `MIDAS_MODEL=...` or in Settings.
     static var model: String {
-        ProcessInfo.processInfo.environment["MIDAS_MODEL"]
-            ?? UserDefaults.standard.string(forKey: "model")
-            ?? "claude-haiku-5-5"
+        if let override = ProcessInfo.processInfo.environment["MIDAS_MODEL"], !override.isEmpty {
+            return override
+        }
+        if let saved = UserDefaults.standard.string(forKey: "model"), !saved.isEmpty {
+            return saved
+        }
+        return defaultModel
     }
 
     static let defaultBaseURL = "https://api.anthropic.com"
@@ -121,6 +128,30 @@ enum Config {
             ?? defaultBaseURL)
     }
 
+    /// The address saved in Settings, before `MIDAS_BASE_URL` replaces it.
+    static var savedBaseURL: String {
+        normalize(UserDefaults.standard.string(forKey: "baseURL") ?? defaultBaseURL)
+    }
+
+    /// Preset chosen in Settings (`Providers`). Empty on installs from before presets existed;
+    /// the address is what identifies the provider then.
+    static var providerID: String {
+        get { UserDefaults.standard.string(forKey: "provider") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "provider") }
+    }
+
+    static var baseURLOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["MIDAS_BASE_URL"] ?? "").isEmpty
+    }
+
+    static var modelOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["MIDAS_MODEL"] ?? "").isEmpty
+    }
+
+    static var keyOverridden: Bool {
+        !(ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"] ?? "").isEmpty
+    }
+
     /// Accepts whatever the user pasted: trailing slashes, `/v1`, or the full `/v1/messages` path.
     static func normalize(_ url: String) -> String {
         var base = url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -131,14 +162,19 @@ enum Config {
         return base.isEmpty ? defaultBaseURL : base
     }
 
-    static func save(baseURL: String, model: String) {
+    static func save(baseURL: String, providerID: String) {
         UserDefaults.standard.set(normalize(baseURL), forKey: "baseURL")
+        self.providerID = providerID
+    }
+
+    static func save(model: String) {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.isEmpty { UserDefaults.standard.set(model, forKey: "model") }
     }
 
     /// Key lookup order: the `ANTHROPIC_API_KEY` environment variable, then the Keychain (where a
-    /// key pasted in Settings is stored).
+    /// key pasted in Settings is stored). The Keychain account name stays `anthropic-api-key` so a
+    /// key saved before provider presets still loads; it holds whichever provider's key was pasted.
     static var apiKey: String? {
         if let key = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !key.isEmpty { return key }
         return Keychain.load()

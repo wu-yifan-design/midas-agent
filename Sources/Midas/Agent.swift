@@ -612,9 +612,17 @@ final class Agent: @unchecked Sendable {
 
     /// Request for Anthropic or an Anthropic-compatible endpoint. Compatible proxies such as LiteLLM
     /// take the key as a Bearer token, so send it both ways there.
-    static func makeRequest(path: String, apiKey: String) throws -> URLRequest {
-        guard let url = URL(string: Config.baseURL + path), let host = url.host else {
-            throw MidasError("Invalid base URL: \(Config.baseURL)")
+    static func makeRequest(path: String, apiKey: String, baseURL: String? = nil) throws -> URLRequest {
+        let base = Config.normalize(baseURL ?? Config.baseURL)
+        guard let url = URL(string: base + path), url.host != nil else {
+            throw MidasError("Invalid base URL: \(base)")
+        }
+        return try makeRequest(url: url, apiKey: apiKey)
+    }
+
+    static func makeRequest(url: URL, apiKey: String) throws -> URLRequest {
+        guard let host = url.host, !host.isEmpty else {
+            throw MidasError("Invalid base URL: \(url.absoluteString)")
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
@@ -628,43 +636,125 @@ final class Agent: @unchecked Sendable {
     }
 
     private static func errorDetail(_ json: [String: Any], _ data: Data) -> String {
-        if let message = (json["error"] as? [String: Any])?["message"] as? String { return message }
-        if let message = json["error"] as? String { return message }
+        if let message = (json["error"] as? [String: Any])?["message"] as? String, !message.isEmpty { return message }
+        if let message = json["error"] as? String, !message.isEmpty { return message }
+        if let message = json["msg"] as? String, !message.isEmpty { return message }
+        if let message = json["message"] as? String, !message.isEmpty { return message }
         let raw = String(decoding: data.prefix(300), as: UTF8.self)
         return raw.isEmpty ? "no details" : raw
     }
 
-    /// Checks the address and the key by listing models, and says what, if anything, is wrong
-    /// in terms of what the user can do about it.
-    static func checkConnection(apiKey: String?, model: String) async -> ConnectionHealth {
-        guard let apiKey else { return .noKey() }
+    /// Lists models at `modelsURL`, or at `<base>/v1/models` when that is nil. Follows Anthropic's
+    /// `has_more` cursor for a few pages. A separate list URL is not paged: those endpoints return
+    /// one page, and `after_id` is not their cursor.
+    static func fetchModels(apiKey: String, baseURL: String, modelsURL: String? = nil) async -> ModelFetch {
+        let base = Config.normalize(baseURL)
         do {
-            let request = try makeRequest(path: "/v1/models?limit=1000", apiKey: apiKey)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
-            if status == 401 { return .rejected() }
-            guard status == 200 else {
-                return ConnectionHealth(kind: .failed,
-                                        message: "\(Config.baseURL) answered HTTP \(status): \(errorDetail(json, data))")
+            var collected: [ListedModel] = []
+            var seen = Set<String>()
+            var after: String?
+            var truncated = false
+            for pageIndex in 0..<4 {
+                let request = try modelsRequest(apiKey: apiKey, baseURL: base, modelsURL: modelsURL,
+                                                after: after, pageIndex: pageIndex)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+                if status == 401 || status == 403 { return .failed(.rejected()) }
+                guard status == 200 else {
+                    return .failed(ConnectionHealth(kind: .failed,
+                        message: "\(base) answered HTTP \(status): \(errorDetail(json, data))"))
+                }
+                let page = ModelListParser.parse(data)
+                if page.models.isEmpty, let problem = ModelListParser.failureMessage(in: json) {
+                    let kind: ConnectionHealth.Kind = ModelListParser.looksLikeAuthFailure(problem) ? .rejected : .failed
+                    let message = kind == .rejected
+                        ? ConnectionHealth.rejected().message + " (\(problem))"
+                        : problem
+                    return .failed(ConnectionHealth(kind: kind, message: message))
+                }
+                for model in page.models where seen.insert(model.id).inserted {
+                    collected.append(model)
+                }
+                if modelsURL != nil {
+                    truncated = page.hasMore
+                    break
+                }
+                let cursor = page.lastID ?? page.models.last?.id
+                guard page.hasMore, let last = cursor, !last.isEmpty, last != after else { break }
+                after = last
+                if pageIndex == 3 { truncated = true }
             }
-            let ids = ((json["data"] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String }
-            if ids.isEmpty {
-                return ConnectionHealth(kind: .failed, message: "Connected to \(Config.baseURL), but it returned no model list.")
+            if collected.isEmpty {
+                return .failed(ConnectionHealth(kind: .failed,
+                    message: "Connected to \(base), but it returned no model list."))
             }
-            if ids.contains(model) {
+            return .models(ListedModelPage(models: collected, hasMore: false, lastID: nil, truncated: truncated))
+        } catch let error as MidasError {
+            return .failed(ConnectionHealth(kind: .unreachable, message: error.message))
+        } catch {
+            let host = URL(string: base)?.host ?? base
+            return .failed(ConnectionHealth(kind: .unreachable, message:
+                "Could not reach \(host). Check your network or proxy. (\(error.localizedDescription))"))
+        }
+    }
+
+    private static func modelsRequest(apiKey: String, baseURL: String, modelsURL: String?,
+                                     after: String?, pageIndex: Int) throws -> URLRequest {
+        let url: URL
+        if pageIndex == 0, let modelsURL {
+            guard let absolute = URL(string: modelsURL), absolute.host != nil else {
+                throw MidasError("Invalid model list URL: \(modelsURL)")
+            }
+            url = absolute
+        } else {
+            guard var components = URLComponents(string: baseURL + "/v1/models") else {
+                throw MidasError("Invalid base URL: \(baseURL)")
+            }
+            var items = [URLQueryItem(name: "limit", value: "1000")]
+            if let after { items.append(URLQueryItem(name: "after_id", value: after)) }
+            components.queryItems = items
+            guard let built = components.url else { throw MidasError("Invalid base URL: \(baseURL)") }
+            url = built
+        }
+        var request = try makeRequest(url: url, apiKey: apiKey)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        return request
+    }
+
+    /// Checks the address and the key by listing models, and says what, if anything, is wrong
+    /// in terms of what the user can do about it. `modelsURL` overrides the list endpoint; when
+    /// nil, a known preset root supplies its own (Kimi and Zhipu do not list models on the
+    /// Messages path).
+    static func checkConnection(apiKey: String?, model: String, baseURL: String = Config.baseURL,
+                               modelsURL: String? = nil) async -> ConnectionHealth {
+        guard let apiKey else { return .noKey() }
+        let base = Config.normalize(baseURL)
+        let listURL = modelsURL ?? Providers.modelsURL(forBase: base)
+        switch await fetchModels(apiKey: apiKey, baseURL: base, modelsURL: listURL) {
+        case .failed(let health):
+            return health
+        case .models(let page):
+            if model.isEmpty {
+                return ConnectionHealth(kind: .modelMissing, message: "The key works. Choose a model.")
+            }
+            if page.models.contains(where: { $0.id == model }) {
                 return ConnectionHealth(kind: .ready, message: "Connected. Model \(model) is available.")
             }
+            let ids = page.models.map(\.id)
             let claude = ids.filter { $0.lowercased().contains("claude") }.sorted()
             let shown = (claude.isEmpty ? ids.sorted() : claude).prefix(4).joined(separator: ", ")
             return ConnectionHealth(kind: .modelMissing, message:
-                "The key works, but \(Config.baseURL) does not offer \(model). Pick another model in Settings (it offers \(shown), …).")
-        } catch {
-            let host = URL(string: Config.baseURL)?.host ?? Config.baseURL
-            return ConnectionHealth(kind: .unreachable, message:
-                "Could not reach \(host). Check your network or proxy. (\(error.localizedDescription))")
+                "The key works, but \(base) does not offer \(model). Pick another model in Settings (it offers \(shown), …).")
         }
     }
+}
+
+/// A model list, or why it could not be read.
+enum ModelFetch: Sendable {
+    case models(ListedModelPage)
+    case failed(ConnectionHealth)
 }
 
 /// What a check of the model API found, in terms of what the user can do about it.
@@ -686,7 +776,7 @@ struct ConnectionHealth: Sendable {
     let message: String
 
     static func noKey() -> ConnectionHealth {
-        ConnectionHealth(kind: .noKey, message: "No API key yet. Paste one in Settings, or set ANTHROPIC_API_KEY.")
+        ConnectionHealth(kind: .noKey, message: "No API key yet. Set one up in Settings, or set ANTHROPIC_API_KEY.")
     }
 
     static func rejected() -> ConnectionHealth {
