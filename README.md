@@ -26,10 +26,12 @@ hand icon in the menu bar → **Setup…**.
 Midas talks to Anthropic, OpenAI, and Google Gemini directly. In **Settings…** (also **Set up…**
 on Setup's Model row): pick a provider, paste a key, fetch the models that provider offers, and
 choose one from the list. Each provider's key is stored on its own in the Keychain. Anthropic is
-the default, and the default model is `claude-haiku-5-5`. `ANTHROPIC_API_KEY`, when set, still wins
-over the Keychain. OpenRouter, DeepSeek, Kimi, Zhipu, MiniMax, and a Custom endpoint stay on the
-Anthropic Messages API, including a LiteLLM proxy. `MIDAS_BASE_URL` sets that address from the
-environment.
+the default, and the default model is `claude-haiku-5-5`. Each provider reads its own environment
+key: `OPENAI_API_KEY` for OpenAI, `GEMINI_API_KEY` for Gemini (`GOOGLE_API_KEY` when that is
+empty), and `ANTHROPIC_API_KEY` for Anthropic, OpenRouter, DeepSeek, Kimi, Zhipu, MiniMax, and
+Custom. A set variable wins over that provider's Keychain item only. OpenRouter, DeepSeek, Kimi,
+Zhipu, MiniMax, and a Custom endpoint stay on the Anthropic Messages API, including a LiteLLM
+proxy. `MIDAS_BASE_URL` sets the address from the environment.
 
 ## Use
 
@@ -119,7 +121,10 @@ Menu-bar icon → **Settings…**
   provider does not reuse another provider's key. Leave the field empty to keep that provider's saved
   key. A key saved before providers had separate items still loads for the provider it belonged to.
   Surrounding quotes and a leading `Bearer` are removed; the key itself is unchanged.
-  `ANTHROPIC_API_KEY` wins when it is set.
+  The variable that wins depends on the provider in use: `OPENAI_API_KEY` for OpenAI,
+  `GEMINI_API_KEY` then `GOOGLE_API_KEY` for Gemini, and `ANTHROPIC_API_KEY` for Anthropic and
+  the Anthropic-compatible presets, including Custom. A blank variable falls back to that
+  provider's saved key. One provider's variable is not sent to another.
 - **Model:** type an id, or **Fetch models** and pick from the searchable list the provider returns.
   The id saved is the one that list uses. OpenRouter's Messages list spells its auto router as
   `anthropic/openrouter/auto[1m]`, and choosing OpenRouter rewrites the shorter `openrouter/auto`

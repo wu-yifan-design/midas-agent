@@ -127,23 +127,125 @@ final class ProviderTests: XCTestCase {
 
     func testEnvironmentKeyWins() {
         var store = ["api-key.openai": "stored-key"]
+        func read(_ account: String) -> String? { store[account] }
+        func write(_ account: String, _ key: String) { store[account] = key }
+
         let resolved = ProviderKeyStore.load(
-            environment: "Bearer \"env-key\"",
+            api: .openai,
+            environment: ["OPENAI_API_KEY": "Bearer \"env-key\"", "ANTHROPIC_API_KEY": "anthropic-env"],
             providerID: "openai",
             legacyOwner: "openai",
-            read: { store[$0] },
-            write: { store[$0] = $1 }
+            read: read,
+            write: write
         )
         XCTAssertEqual(resolved, "env-key")
 
         let blank = ProviderKeyStore.load(
-            environment: "Bearer ",
+            api: .openai,
+            environment: ["OPENAI_API_KEY": "Bearer ", "ANTHROPIC_API_KEY": "anthropic-env"],
             providerID: "openai",
             legacyOwner: "openai",
-            read: { store[$0] },
-            write: { store[$0] = $1 }
+            read: read,
+            write: write
         )
         XCTAssertEqual(blank, "stored-key")
+    }
+
+    func testEnvironmentKeyFollowsTheProvider() {
+        var store = [
+            "api-key.openai": "stored-openai",
+            "api-key.gemini": "stored-gemini",
+            "api-key.anthropic": "stored-anthropic",
+            "api-key.openrouter": "stored-openrouter",
+            "api-key.custom": "stored-custom",
+        ]
+        func load(_ api: ProviderAPI, _ id: String, _ environment: [String: String]) -> String? {
+            ProviderKeyStore.load(
+                api: api,
+                environment: environment,
+                providerID: id,
+                legacyOwner: "anthropic",
+                read: { store[$0] },
+                write: { store[$0] = $1 }
+            )
+        }
+
+        let all = [
+            "ANTHROPIC_API_KEY": "anthropic-env",
+            "OPENAI_API_KEY": "openai-env",
+            "GEMINI_API_KEY": "gemini-env",
+            "GOOGLE_API_KEY": "google-env",
+        ]
+        XCTAssertEqual(load(.openai, "openai", all), "openai-env")
+        XCTAssertEqual(load(.gemini, "gemini", all), "gemini-env")
+        XCTAssertEqual(load(.anthropic, "anthropic", all), "anthropic-env")
+        XCTAssertEqual(load(.anthropic, "openrouter", all), "anthropic-env")
+        XCTAssertEqual(load(.anthropic, "custom", all), "anthropic-env")
+
+        let onlyAnthropic = ["ANTHROPIC_API_KEY": "anthropic-env"]
+        XCTAssertEqual(load(.openai, "openai", onlyAnthropic), "stored-openai")
+        XCTAssertEqual(load(.gemini, "gemini", onlyAnthropic), "stored-gemini")
+
+        let foreign = [
+            "OPENAI_API_KEY": "openai-env",
+            "GEMINI_API_KEY": "gemini-env",
+            "GOOGLE_API_KEY": "google-env",
+        ]
+        XCTAssertEqual(load(.anthropic, "anthropic", foreign), "stored-anthropic")
+        XCTAssertEqual(load(.anthropic, "openrouter", foreign), "stored-openrouter")
+        XCTAssertEqual(load(.anthropic, "custom", foreign), "stored-custom")
+
+        XCTAssertEqual(
+            load(.gemini, "gemini", [
+                "GEMINI_API_KEY": "Bearer ",
+                "GOOGLE_API_KEY": "\"google-env\"",
+                "ANTHROPIC_API_KEY": "anthropic-env",
+            ]),
+            "google-env"
+        )
+        XCTAssertEqual(
+            load(.gemini, "gemini", ["GEMINI_API_KEY": "  ", "GOOGLE_API_KEY": "Bearer"]),
+            "stored-gemini"
+        )
+        XCTAssertEqual(load(.openai, "openai", ["OPENAI_API_KEY": ""]), "stored-openai")
+
+        for preset in Providers.presets {
+            let names = ProviderKeyStore.environmentNames(for: preset.api)
+            switch preset.api {
+            case .openai:
+                XCTAssertEqual(names, ["OPENAI_API_KEY"])
+            case .gemini:
+                XCTAssertEqual(names, ["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+            case .anthropic:
+                XCTAssertEqual(names, ["ANTHROPIC_API_KEY"])
+            }
+            let prompt = ProviderKeyStore.pastePrompt(for: preset.api)
+            let missing = ProviderKeyStore.noKeyMessage(for: preset.api)
+            if preset.api != .anthropic {
+                XCTAssertFalse(prompt.contains("ANTHROPIC"))
+                XCTAssertFalse(missing.contains("ANTHROPIC"))
+            }
+            XCTAssertTrue(prompt.contains(names[0]))
+            XCTAssertTrue(missing.contains(names[0]))
+        }
+        XCTAssertEqual(Providers.api(forBase: "https://api.openai.com"), .openai)
+        XCTAssertEqual(Providers.api(forBase: "https://generativelanguage.googleapis.com/v1beta"), .gemini)
+        XCTAssertEqual(Providers.api(forBase: "https://openrouter.ai/api"), .anthropic)
+    }
+
+    func testGeminiAuthShaped400IsARejectedKey() {
+        XCTAssertEqual(
+            ModelListParser.rejectedKeyMessage(status: 400, detail: "API key not valid", api: .gemini),
+            "Key rejected. Check the API key in Settings. (HTTP 400: API key not valid)"
+        )
+        XCTAssertNil(ModelListParser.rejectedKeyMessage(status: 400, detail: "API key not valid", api: .openai))
+        XCTAssertNil(ModelListParser.rejectedKeyMessage(status: 400, detail: "API key not valid", api: .anthropic))
+        XCTAssertNil(ModelListParser.rejectedKeyMessage(status: 400, detail: "invalid argument", api: .gemini))
+        XCTAssertNil(ModelListParser.rejectedKeyMessage(status: 200, detail: "API key not valid", api: .gemini))
+        XCTAssertEqual(
+            ModelListParser.rejectedKeyMessage(status: 401, detail: "unauthorized", api: .openai),
+            "Key rejected. Check the API key in Settings. (HTTP 401: unauthorized)"
+        )
     }
 
     func testOpenRouterModelIDRewrite() {

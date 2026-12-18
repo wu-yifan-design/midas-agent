@@ -307,7 +307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         guard let apiKey = Config.apiKey else {
-            return finish("No API key. Set one up in Settings, or set ANTHROPIC_API_KEY", ok: false)
+            let api = Providers.api(forBase: Config.baseURL)
+            let hint = ProviderKeyStore.environmentNames(for: api).joined(separator: " or ")
+            return finish("No API key. Set one up in Settings, or set \(hint)", ok: false)
         }
         overlay.setPulse(true)
         armEscape()

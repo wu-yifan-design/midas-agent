@@ -148,8 +148,22 @@ enum Config {
         !(ProcessInfo.processInfo.environment["MIDAS_MODEL"] ?? "").isEmpty
     }
 
+    /// True when the provider that requests actually use has an environment key.
+    /// Settings should ask about the provider selected in the form, via `environmentKey(for:)`.
     static var keyOverridden: Bool {
-        !(ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"] ?? "").isEmpty
+        environmentKey(for: Providers.api(forBase: baseURL)) != nil
+    }
+
+    /// The environment key for `api`, if one is set. OpenAI reads only `OPENAI_API_KEY`.
+    /// Gemini reads `GEMINI_API_KEY`, then `GOOGLE_API_KEY`. Everything else reads
+    /// `ANTHROPIC_API_KEY`. A blank value does not count.
+    static func environmentKey(for api: ProviderAPI) -> String? {
+        ProviderKeyStore.environmentKey(for: api, environment: ProcessInfo.processInfo.environment)?.value
+    }
+
+    /// Which variable supplied `environmentKey(for:)`, so the form can name it.
+    static func environmentKeyName(for api: ProviderAPI) -> String? {
+        ProviderKeyStore.environmentKey(for: api, environment: ProcessInfo.processInfo.environment)?.name
     }
 
     /// Accepts whatever the user pasted: trailing slashes, `/v1`, or the full `/v1/messages` path.
@@ -182,14 +196,11 @@ enum Config {
         APIKey.normalize(raw)
     }
 
-    /// Key lookup order: `ANTHROPIC_API_KEY`, then the Keychain item for the saved provider.
-    /// The environment variable still wins for every provider when it is set.
+    /// Key lookup for the provider requests use (`Providers.api(forBase:)`). That provider's
+    /// environment variable wins, then its Keychain item. Another provider's variable is not sent.
     static var apiKey: String? {
         let id = providerID.isEmpty ? legacyKeyOwner() : providerID
-        return Keychain.load(
-            environment: ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"],
-            providerID: id
-        )
+        return Keychain.load(api: Providers.api(forBase: baseURL), providerID: id)
     }
 }
 
@@ -226,13 +237,13 @@ enum Keychain {
         SecItemAdd(item as CFDictionary, nil)
     }
 
-    /// The key saved for `providerID`, or the legacy key when this provider is the one it was
-    /// saved for. A legacy key is copied into that provider's own item the first time it is read.
-    /// Another provider does not see it: switching providers never reuses a key the user did not
-    /// paste for that provider. `environment`, when it normalizes to a key, wins over both.
-    static func load(environment: String?, providerID: String) -> String? {
+    /// The key for `api`: its environment variable, else the key saved for `providerID`, else the
+    /// legacy key when this provider is the one it was saved for. A legacy key is copied into
+    /// that provider's own item the first time it is read. Another provider does not see it.
+    static func load(api: ProviderAPI, providerID: String) -> String? {
         ProviderKeyStore.load(
-            environment: environment,
+            api: api,
+            environment: ProcessInfo.processInfo.environment,
             providerID: providerID,
             legacyOwner: Config.legacyKeyOwner(),
             read: { read(account: $0) },
@@ -240,8 +251,15 @@ enum Keychain {
         )
     }
 
+    /// The saved key only, with no environment override. The placeholder uses this to tell a
+    /// saved key from a variable.
     static func load(providerID: String) -> String? {
-        load(environment: nil, providerID: providerID)
+        ProviderKeyStore.loadStored(
+            providerID: providerID,
+            legacyOwner: Config.legacyKeyOwner(),
+            read: { read(account: $0) },
+            write: { account, key in write(account: account, key) }
+        )
     }
 
     static func load() -> String? {

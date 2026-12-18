@@ -385,6 +385,15 @@ public enum ModelListParser {
         return "The endpoint returned an error instead of a model list."
     }
 
+    /// 401 is a rejected key for every provider. Gemini often answers a bad key with HTTP 400
+    /// and "API key not valid" instead, including on a live `generateContent` call. Other
+    /// providers' 400s stay ordinary failures.
+    public static func rejectedKeyMessage(status: Int, detail: String, api: ProviderAPI) -> String? {
+        let rejected = status == 401 || (api == .gemini && status == 400 && looksLikeAuthFailure(detail))
+        guard rejected else { return nil }
+        return "Key rejected. Check the API key in Settings. (HTTP \(status): \(detail))"
+    }
+
     public static func looksLikeAuthFailure(_ message: String) -> Bool {
         let lower = message.lowercased()
         return lower.contains("auth") || lower.contains("api key") || lower.contains("api-key")

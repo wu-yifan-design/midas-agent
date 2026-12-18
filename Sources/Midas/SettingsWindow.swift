@@ -46,7 +46,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         window?.center()
         window?.makeKeyAndOrderFront(nil)
         guard focusModel else { return }
-        let focus: NSView = (keyField.stringValue.isEmpty && !Config.keyOverridden) ? keyField : modelField
+        let focusKey = keyField.stringValue.isEmpty && Config.environmentKey(for: selectedPreset().api) == nil
+        let focus: NSView = focusKey ? keyField : modelField
         window?.makeFirstResponder(focus)
     }
 
@@ -316,7 +317,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
 
     private func note() -> String {
         var active: [String] = []
-        if Config.keyOverridden { active.append("ANTHROPIC_API_KEY") }
+        if let name = Config.environmentKeyName(for: selectedPreset().api) { active.append(name) }
         if Config.baseURLOverridden { active.append("MIDAS_BASE_URL") }
         if Config.modelOverridden { active.append("MIDAS_MODEL") }
         if active.isEmpty {
@@ -326,7 +327,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     }
 
     private func keyPlaceholder(for preset: ProviderPreset) -> String {
-        if Config.keyOverridden { return "ANTHROPIC_API_KEY is set and overrides this" }
+        if let name = Config.environmentKeyName(for: preset.api) {
+            return "\(name) is set and overrides this"
+        }
         if Keychain.load(providerID: preset.id) != nil {
             return "Leave empty to keep this provider's saved key"
         }
@@ -340,8 +343,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     private func keyForRequest() -> String? {
         let typed = Config.normalizeAPIKey(keyField.stringValue)
         if !typed.isEmpty { return typed }
-        if Config.keyOverridden { return Config.apiKey }
-        return Keychain.load(providerID: selectedPreset().id)
+        let preset = selectedPreset()
+        if let env = Config.environmentKey(for: preset.api) { return env }
+        return Keychain.load(providerID: preset.id)
     }
 
     @objc private func providerChanged() {
@@ -374,6 +378,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         statusLabel.stringValue = preset.id == Providers.customID
             ? "Enter an Anthropic-compatible address, then fetch its models."
             : "Paste a key, then fetch the model list."
+        noteLabel.stringValue = note()
     }
 
     @objc private func searchChanged() {
@@ -450,7 +455,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             return
         }
         guard let key = keyForRequest() else {
-            statusLabel.stringValue = "Paste an API key first, or set ANTHROPIC_API_KEY."
+            statusLabel.stringValue = ProviderKeyStore.pastePrompt(for: selectedPreset().api)
             return
         }
         let id = beginRequest()
@@ -482,7 +487,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             return
         }
         guard let key = keyForRequest() else {
-            statusLabel.stringValue = "Paste an API key first, or set ANTHROPIC_API_KEY."
+            statusLabel.stringValue = ProviderKeyStore.pastePrompt(for: selectedPreset().api)
             return
         }
         let model = Config.modelOverridden

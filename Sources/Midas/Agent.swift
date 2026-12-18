@@ -588,7 +588,7 @@ final class Agent: @unchecked Sendable {
                 apiKey: apiKey, baseURL: Config.baseURL, model: model,
                 system: Agent.system, tools: Agent.tools, messages: messages)
         }
-        let json = try await post(request)
+        let json = try await post(request, api: api)
         switch api {
         case .anthropic:
             return json
@@ -599,7 +599,7 @@ final class Agent: @unchecked Sendable {
         }
     }
 
-    private func post(_ request: URLRequest) async throws -> [String: Any] {
+    private func post(_ request: URLRequest, api: ProviderAPI) async throws -> [String: Any] {
         apiCalls += 1
         var lastMessage = "request failed"
         for attempt in 0..<2 {
@@ -608,9 +608,11 @@ final class Agent: @unchecked Sendable {
             let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200 { return json }
-            lastMessage = "HTTP \(status): " + Agent.errorDetail(json, data)
-            if status == 401 {
-                lastMessage = "Key rejected. Check the API key in Settings. (\(lastMessage))"
+            let detail = Agent.errorDetail(json, data)
+            if let rejected = ModelListParser.rejectedKeyMessage(status: status, detail: detail, api: api) {
+                lastMessage = rejected
+            } else {
+                lastMessage = "HTTP \(status): " + detail
             }
             let retryable = status == 429 || status >= 500
             if !retryable { break }
@@ -657,7 +659,7 @@ final class Agent: @unchecked Sendable {
     static func fetchModels(apiKey: String, baseURL: String, modelsURL: String? = nil) async -> ModelFetch {
         let base = Config.normalize(baseURL)
         let key = Config.normalizeAPIKey(apiKey)
-        guard !key.isEmpty else { return .failed(.noKey()) }
+        guard !key.isEmpty else { return .failed(.noKey(for: Providers.api(forBase: base))) }
         if Providers.api(forBase: base) == .gemini {
             return await fetchGeminiModels(apiKey: key, baseURL: base, modelsURL: modelsURL)
         }
@@ -853,9 +855,9 @@ final class Agent: @unchecked Sendable {
     /// reported as a working key.
     static func checkConnection(apiKey: String?, model: String, baseURL: String = Config.baseURL,
                                modelsURL: String? = nil) async -> ConnectionHealth {
-        guard let apiKey else { return .noKey() }
+        guard let apiKey else { return .noKey(for: Providers.api(forBase: baseURL)) }
         let key = Config.normalizeAPIKey(apiKey)
-        guard !key.isEmpty else { return .noKey() }
+        guard !key.isEmpty else { return .noKey(for: Providers.api(forBase: baseURL)) }
         let base = Config.normalize(baseURL)
         let listURL = modelsURL ?? Providers.modelsURL(forBase: base)
         switch await fetchModels(apiKey: key, baseURL: base, modelsURL: listURL) {
@@ -908,8 +910,8 @@ struct ConnectionHealth: Sendable {
     /// Nil when the id the caller asked about is already the one to send.
     var resolvedModel: String? = nil
 
-    static func noKey() -> ConnectionHealth {
-        ConnectionHealth(kind: .noKey, message: "No API key yet. Set one up in Settings, or set ANTHROPIC_API_KEY.")
+    static func noKey(for api: ProviderAPI) -> ConnectionHealth {
+        ConnectionHealth(kind: .noKey, message: ProviderKeyStore.noKeyMessage(for: api))
     }
 
     static func rejected() -> ConnectionHealth {

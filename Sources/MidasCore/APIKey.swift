@@ -31,6 +31,16 @@ public enum APIKey {
     }
 }
 
+/// The environment variable that supplied a key, after pasted-key cleanup.
+public struct EnvironmentKey: Equatable, Sendable {
+    public let name: String
+    public let value: String
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
 /// Which Keychain account holds a provider's key, and which value to send.
 /// The Keychain itself stays in the app. This is the decision the app applies.
 public enum ProviderKeyStore {
@@ -42,20 +52,53 @@ public enum ProviderKeyStore {
         return "api-key." + id
     }
 
-    /// The key to send. A non-empty environment value wins for every provider. Otherwise the
-    /// provider's own item, or the legacy item when this provider is the one it was saved for.
-    /// A legacy hit is copied into the provider's account through `write`.
+    /// Variables that may override this provider, first match wins. A blank value is skipped.
+    /// OpenAI and Gemini do not read `ANTHROPIC_API_KEY`. Anthropic-compatible presets do not
+    /// read `OPENAI_API_KEY` or the Google variables.
+    public static func environmentNames(for api: ProviderAPI) -> [String] {
+        switch api {
+        case .openai:
+            return ["OPENAI_API_KEY"]
+        case .gemini:
+            return ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+        case .anthropic:
+            return ["ANTHROPIC_API_KEY"]
+        }
+    }
+
+    /// The first non-empty variable for `api`. Nil when every candidate is missing or blank,
+    /// so the caller falls back to that provider's stored key.
+    public static func environmentKey(for api: ProviderAPI, environment: [String: String]) -> EnvironmentKey? {
+        for name in environmentNames(for: api) {
+            guard let raw = environment[name] else { continue }
+            let clean = APIKey.normalize(raw)
+            if !clean.isEmpty { return EnvironmentKey(name: name, value: clean) }
+        }
+        return nil
+    }
+
+    /// What to show when Fetch or Test has nothing to send.
+    public static func pastePrompt(for api: ProviderAPI) -> String {
+        "Paste an API key first, or set \(environmentNames(for: api).joined(separator: " or "))."
+    }
+
+    /// What to show when a command or connection check has no key.
+    public static func noKeyMessage(for api: ProviderAPI) -> String {
+        "No API key yet. Set one up in Settings, or set \(environmentNames(for: api).joined(separator: " or "))."
+    }
+
+    /// The key to send. A non-empty variable for this provider wins. Otherwise the provider's own
+    /// item, or the legacy item when this provider is the one it was saved for. A legacy hit is
+    /// copied into the provider's account through `write`.
     public static func load(
-        environment: String?,
+        api: ProviderAPI,
+        environment: [String: String],
         providerID: String,
         legacyOwner: String,
         read: (String) -> String?,
         write: (String, String) -> Void
     ) -> String? {
-        if let environment {
-            let clean = APIKey.normalize(environment)
-            if !clean.isEmpty { return clean }
-        }
+        if let found = environmentKey(for: api, environment: environment) { return found.value }
         return loadStored(providerID: providerID, legacyOwner: legacyOwner, read: read, write: write)
     }
 

@@ -207,8 +207,13 @@ maintainers asking.
   Google Gemini is `POST {root}/models/{model}:generateContent` on
   `generativelanguage.googleapis.com/v1beta`, with `x-goog-api-key`. The loop stays
   Anthropic-shaped; `ModelWire` translates tools, tool results, and screenshot images for OpenAI
-  and Gemini, and sends a Gemini thought signature back unchanged. The key comes from
-  `ANTHROPIC_API_KEY`, then the Keychain item for the saved provider (`api-key.<provider id>`).
+  and Gemini, and sends a Gemini thought signature back unchanged. The key comes from that
+  provider's environment variable, then the Keychain item for the saved provider
+  (`api-key.<provider id>`). OpenAI reads `OPENAI_API_KEY`. Gemini reads `GEMINI_API_KEY`, then
+  `GOOGLE_API_KEY`. Anthropic and the Anthropic-compatible presets, including Custom, read
+  `ANTHROPIC_API_KEY`. Requests decide the provider with `Providers.api(forBase:)`. Settings uses
+  the provider selected in the form. A Gemini `generateContent` HTTP 400 whose body looks like a
+  rejected key is reported the same way as HTTP 401.
   The older single item `anthropic-api-key` still loads, and only for the provider it was saved
   with. A pasted key is trimmed, unquoted, and stripped of a leading `Bearer`. The model id that
   is sent is the one the provider's list returns; OpenRouter's Anthropic list uses ids such as
