@@ -27,7 +27,12 @@ python3 -m http.server -d public    # or any static server, using the committed 
 
 ## Deploy
 
-Upload `public/` to any static host, or `npm run deploy` for Cloudflare.
+GitHub Pages deploys `public/` automatically through the repository's
+`.github/workflows/pages.yml` workflow whenever `website/public/` changes on `main`. In the
+repository's **Settings → Pages**, set the build and deployment source to **GitHub Actions**.
 
-Before publishing, replace `https://github.com/OWNER/midas` in `public/index.html` with the real
-repository address.
+The site is static, so no build step is needed for Pages; `public/app.js` is committed. If you
+change files in `web/`, run `npm install` and `npm run bundle` first, then commit the rebuilt
+`public/app.js`.
+
+For Cloudflare Pages/Workers, run `npm run deploy`.
