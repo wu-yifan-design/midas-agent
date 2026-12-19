@@ -9,7 +9,10 @@ struct HotKeyPreset {
 }
 
 enum Config {
-    static let version = "0.1"
+    static let version: String = {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.0"
+    }()
 
     // MARK: Hotkeys
 
@@ -233,6 +236,7 @@ enum Keychain {
         let query = query(account: account)
         SecItemDelete(query as CFDictionary)
         var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         item[kSecValueData as String] = Data(key.utf8)
         SecItemAdd(item as CFDictionary, nil)
     }
