@@ -35,6 +35,9 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     var speechStatus: () -> String = { "" }
     /// Opens Settings on the model connection. The Model row's button.
     var openSettings: () -> Void = {}
+    /// Speech Recognition just became allowed, so the on-device engine can try again.
+    var onSpeechAllowed: () -> Void = {}
+    private var speechWasAllowed = false
 
     private var window: NSWindow?
     private var statusLabels: [NSTextField] = []
@@ -220,6 +223,9 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         if speechRow < detailLabels.count {
             detailLabels[speechRow].stringValue = "Required for voice. " + speechStatus()
         }
+        let speechAllowed = SpeechListener.speechAllowed
+        if speechAllowed && !speechWasAllowed { onSpeechAllowed() }
+        speechWasAllowed = speechAllowed
     }
 
     private func mark(_ row: Int, _ ok: Bool) {

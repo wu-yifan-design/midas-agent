@@ -72,6 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch = WindowNotch()
         notch.onStop = { [weak self] in self?.stopCurrentRun() }
         setup.speechStatus = { [weak self] in self?.speech.engineStatus ?? "" }
+        setup.onSpeechAllowed = { [weak self] in
+            self?.speech.prepareModern()
+            self?.speech.prewarm()
+        }
         wireAutopilots()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

@@ -1,8 +1,9 @@
 import AVFoundation
 import Speech
 
-/// Apple's newer on-device speech engine (SpeechAnalyzer + SpeechTranscriber, macOS 26+).
-/// More accurate than the classic recognizer, and audio never leaves the Mac.
+/// Apple's on-device speech engines on macOS 26+: SpeechAnalyzer with SpeechTranscriber when
+/// this Mac supports it, otherwise DictationTranscriber (the system dictation model). Audio
+/// never leaves the Mac.
 ///
 /// One analyzer is created per utterance; the language model stays loaded for the life of the app.
 /// Call everything from the main thread. `onText` is delivered on the main thread.
@@ -14,12 +15,21 @@ final class ModernTranscriber: @unchecked Sendable {
     private(set) var transcript = ""
     private(set) var finished = true
     private(set) var lastError: String?
+    /// Setup line once `isReady` is true.
+    private(set) var readyStatus = "Using Apple's new on-device engine."
 
     private static let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
 
+    private enum Engine {
+        case conversation
+        case dictation
+    }
+
+    private var engine: Engine?
     private var locale: Locale?
     private var format: AVAudioFormat?
     private var preparedLocaleID: String?
+    private var preparing = false
 
     // The utterance in progress.
     private var session = 0
@@ -32,44 +42,39 @@ final class ModernTranscriber: @unchecked Sendable {
     @MainActor
     func prepare(localeID: String) async {
         if isReady, preparedLocaleID == localeID { return }
+        if preparing { return }
+        preparing = true
+        defer { preparing = false }
         isReady = false
         status = "preparing"
 
         let wanted = localeID.isEmpty ? Locale.current : Locale(identifier: localeID)
-        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
+
+        // SpeechTranscriber is missing on some Macs and virtual machines. `supportedLocale`
+        // can still return a locale there, and asking AssetInventory for it then fails with
+        // "not subscribed to transcription.en". Check availability first, then reserve the
+        // locale: without a reservation the same download check fails even on a supported Mac.
+        if SpeechTranscriber.isAvailable,
+           !(await SpeechTranscriber.supportedLocales).isEmpty,
+           let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
+            if await prepareConversation(locale: supported, localeID: localeID) { return }
+        }
+
+        if let supported = await DictationTranscriber.supportedLocale(equivalentTo: wanted),
+           !(await DictationTranscriber.supportedLocales).isEmpty {
+            if await prepareDictation(locale: supported, localeID: localeID) { return }
+        }
+
+        if status == "preparing" || status == "downloading the speech model" {
             status = "this language is not supported"
-            return
         }
-        let probe = SpeechTranscriber(locale: supported, preset: .progressiveTranscription)
-        do {
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
-                status = "downloading the speech model"
-                try await request.downloadAndInstall()
-            }
-        } catch {
-            status = "speech model unavailable (\(error.localizedDescription))"
-            return
-        }
-        guard let best = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
-            status = "no compatible audio format"
-            return
-        }
-
-        locale = supported
-        format = best
-        preparedLocaleID = localeID
-        isReady = true
-        status = "ready"
-
-        let warm = SpeechAnalyzer(modules: [probe], options: Self.options)
-        try? await warm.prepareToAnalyze(in: best)
     }
 
     /// Starts an utterance and returns the function to feed microphone buffers to (called on the
     /// audio thread). Audio is queued from this moment, so nothing is lost while the analyzer starts.
     /// `hints` are words likely to be spoken, such as names of things on screen.
     func begin(hints: [String]) -> (@Sendable (AVAudioPCMBuffer) -> Void)? {
-        guard isReady, let locale, let format else { return nil }
+        guard isReady, let locale, let format, let engine else { return nil }
         session += 1
         let current = session
         transcript = ""
@@ -78,43 +83,19 @@ final class ModernTranscriber: @unchecked Sendable {
 
         let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
         input = continuation
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        let analyzer = SpeechAnalyzer(modules: [transcriber], options: Self.options)
-        self.analyzer = analyzer
 
-        // Collect results until the analyzer finishes. Volatile results replace each other;
-        // final ones accumulate.
-        Task { [weak self] in
-            var finalized = ""
-            var failure: String?
-            do {
-                for try await result in transcriber.results {
-                    let piece = String(result.text.characters)
-                    let text: String
-                    if result.isFinal {
-                        finalized += piece
-                        text = finalized
-                    } else {
-                        text = finalized + piece
-                    }
-                    await MainActor.run { [weak self] in self?.publish(text, session: current) }
-                }
-            } catch {
-                failure = error.localizedDescription
+        switch engine {
+        case .conversation:
+            let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            startAnalyzer(modules: [transcriber], stream: stream, hints: hints, session: current)
+            collect(transcriber.results, session: current) { result in
+                (String(result.text.characters), result.isFinal)
             }
-            let problem = failure
-            await MainActor.run { [weak self] in self?.complete(session: current, error: problem) }
-        }
-
-        startTask = Task { [weak self] in
-            do {
-                if !hints.isEmpty {
-                    try? await analyzer.setContext(Self.context(hints))
-                }
-                try await analyzer.start(inputSequence: stream)
-            } catch {
-                let problem = error.localizedDescription
-                await MainActor.run { [weak self] in self?.complete(session: current, error: problem) }
+        case .dictation:
+            let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
+            startAnalyzer(modules: [transcriber], stream: stream, hints: hints, session: current)
+            collect(transcriber.results, session: current) { result in
+                (String(result.text.characters), result.isFinal)
             }
         }
 
@@ -151,6 +132,117 @@ final class ModernTranscriber: @unchecked Sendable {
         let analyzer = self.analyzer
         self.analyzer = nil
         Task { await analyzer?.cancelAndFinishNow() }
+    }
+
+    // MARK: Prepare
+
+    @MainActor
+    private func prepareConversation(locale: Locale, localeID: String) async -> Bool {
+        let probe = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        return await finishPrepare(engine: .conversation, locale: locale, localeID: localeID,
+                                   modules: [probe],
+                                   readyStatus: "Using Apple's new on-device engine.")
+    }
+
+    @MainActor
+    private func prepareDictation(locale: Locale, localeID: String) async -> Bool {
+        let probe = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
+        return await finishPrepare(engine: .dictation, locale: locale, localeID: localeID,
+                                   modules: [probe],
+                                   readyStatus: "Using Apple's on-device dictation engine.")
+    }
+
+    @MainActor
+    private func finishPrepare(engine: Engine, locale: Locale, localeID: String,
+                               modules: [any SpeechModule], readyStatus: String) async -> Bool {
+        do {
+            try await Self.reserve(locale)
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: modules) {
+                status = "downloading the speech model"
+                try await request.downloadAndInstall()
+            }
+        } catch {
+            status = "speech model unavailable (\(error.localizedDescription))"
+            return false
+        }
+        guard let best = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+            status = "no compatible audio format"
+            return false
+        }
+
+        self.engine = engine
+        self.locale = locale
+        format = best
+        preparedLocaleID = localeID
+        self.readyStatus = readyStatus
+        isReady = true
+        status = "ready"
+
+        let warm = SpeechAnalyzer(modules: modules, options: Self.options)
+        try? await warm.prepareToAnalyze(in: best)
+        return true
+    }
+
+    /// Claims this locale for the app. AssetInventory keeps a small per-app reservation list;
+    /// drop another reserved locale if the list is full.
+    private static func reserve(_ locale: Locale) async throws {
+        let reserved = await AssetInventory.reservedLocales
+        if reserved.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
+            return
+        }
+        if reserved.count >= AssetInventory.maximumReservedLocales, let oldest = reserved.first {
+            _ = await AssetInventory.release(reservedLocale: oldest)
+        }
+        _ = try await AssetInventory.reserve(locale: locale)
+    }
+
+    // MARK: Utterance
+
+    private func startAnalyzer(modules: [any SpeechModule], stream: AsyncStream<AnalyzerInput>,
+                               hints: [String], session current: Int) {
+        let analyzer = SpeechAnalyzer(modules: modules, options: Self.options)
+        self.analyzer = analyzer
+        startTask = Task { [weak self] in
+            do {
+                if !hints.isEmpty {
+                    try? await analyzer.setContext(Self.context(hints))
+                }
+                try await analyzer.start(inputSequence: stream)
+            } catch {
+                let problem = error.localizedDescription
+                await MainActor.run { [weak self] in self?.complete(session: current, error: problem) }
+            }
+        }
+    }
+
+    /// Collect results until the analyzer finishes. Volatile results replace each other;
+    /// final ones accumulate.
+    private func collect<Results: AsyncSequence>(
+        _ results: Results,
+        session current: Int,
+        piece: @escaping (Results.Element) -> (String, Bool)
+    ) where Results.Element: Sendable {
+        Task { [weak self] in
+            var finalized = ""
+            var failure: String?
+            do {
+                for try await result in results {
+                    let (textPiece, isFinal) = piece(result)
+                    let text: String
+                    if isFinal {
+                        finalized += textPiece
+                        text = finalized
+                    } else {
+                        text = finalized + textPiece
+                    }
+                    await MainActor.run { [weak self] in self?.publish(text, session: current) }
+                }
+            } catch {
+                failure = error.localizedDescription
+            }
+            let problem = failure
+            await MainActor.run { [weak self] in self?.complete(session: current, error: problem) }
+        }
     }
 
     private func publish(_ text: String, session: Int) {
