@@ -9,8 +9,19 @@ The latest disk image is on
 [GitHub Releases](https://github.com/wu-yifan-design/midas-agent/releases/latest).
 Open it and drag Midas to Applications. It needs macOS 14 or later.
 
-That disk image is ad-hoc signed and not notarized. If Gatekeeper says the app cannot be opened,
-right-click `Midas.app` and choose **Open**, or run:
+Homebrew can install the same disk image from this repository:
+
+```bash
+brew tap wu-yifan-design/midas-agent https://github.com/wu-yifan-design/midas-agent
+brew install --cask wu-yifan-design/midas-agent/midas
+```
+
+The tap URL is required because this repository is not named `homebrew-midas-agent`.
+Homebrew 6 and later ask you to trust a personal tap; the fully qualified install trusts only this cask.
+
+That disk image is ad-hoc signed and not notarized. Homebrew leaves `com.apple.quarantine` on
+`Midas.app`. If Gatekeeper says the app cannot be opened, open **System Settings → Privacy & Security**
+and choose **Open Anyway**, or run:
 
 ```bash
 xattr -cr /Applications/Midas.app

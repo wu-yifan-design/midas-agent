@@ -14,7 +14,8 @@ cask "midas" do
   uninstall quit: "com.midas.prototype"
 
   caveats <<~EOS
-    Midas is ad-hoc signed and not notarized. If macOS blocks it, open
+    Midas is ad-hoc signed and not notarized. Homebrew leaves the download
+    quarantine in place, so macOS may block the first launch. If it does, open
     System Settings → Privacy & Security and choose Open Anyway, or run:
       xattr -cr "#{appdir}/Midas.app"
   EOS

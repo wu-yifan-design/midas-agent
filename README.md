@@ -11,7 +11,12 @@
   <sub>macOS 14 or later · the disk image is not notarized</sub>
 </p>
 
-<p align="center"><sub>If Gatekeeper blocks it, right-click Midas and choose <strong>Open</strong>, or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
+```bash
+brew tap wu-yifan-design/midas-agent https://github.com/wu-yifan-design/midas-agent
+brew install --cask wu-yifan-design/midas-agent/midas
+```
+
+<p align="center"><sub>If Gatekeeper blocks it, open <strong>System Settings → Privacy & Security</strong> and choose <strong>Open Anyway</strong>, or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
 
 <table>
   <tr>

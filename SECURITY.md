@@ -28,9 +28,10 @@ the app bundle or the repository.
 ## Release builds
 
 Disk images from GitHub Releases are ad-hoc signed until a Developer ID notarization is added.
-Gatekeeper will warn. Right-click the app and choose Open, or run `xattr -cr /Applications/Midas.app`.
-That warning is expected. An ad-hoc signature also means macOS will ask for Accessibility,
-Microphone, and Speech Recognition again after each newly signed build.
+Gatekeeper will warn. Homebrew installs the same image and leaves the download quarantine in place.
+If macOS blocks the app, open System Settings → Privacy & Security and choose Open Anyway, or run
+`xattr -cr /Applications/Midas.app`. That warning is expected. An ad-hoc signature also means macOS
+will ask for Accessibility, Microphone, and Speech Recognition again after each newly signed build.
 
 A build you make yourself with `./build.sh` uses a self-signed "Midas Local Signing" certificate
 on that Mac so those grants survive rebuilds. It is not a notarized identity.
