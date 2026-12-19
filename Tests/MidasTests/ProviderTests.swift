@@ -233,6 +233,27 @@ final class ProviderTests: XCTestCase {
         XCTAssertEqual(Providers.api(forBase: "https://openrouter.ai/api"), .anthropic)
     }
 
+    func testSettingsFootnoteNamesTheProviderVariable() {
+        XCTAssertEqual(
+            ProviderKeyStore.settingsFootnote(for: .openai, activeOverrides: []),
+            "OPENAI_API_KEY overrides the Keychain key for this provider."
+        )
+        XCTAssertEqual(
+            ProviderKeyStore.settingsFootnote(for: .gemini, activeOverrides: []),
+            "GEMINI_API_KEY or GOOGLE_API_KEY overrides the Keychain key for this provider."
+        )
+        XCTAssertEqual(
+            ProviderKeyStore.settingsFootnote(for: .anthropic, activeOverrides: []),
+            "ANTHROPIC_API_KEY overrides the Keychain key for this provider."
+        )
+        XCTAssertEqual(
+            ProviderKeyStore.settingsFootnote(for: .anthropic, activeOverrides: ["ANTHROPIC_API_KEY", "MIDAS_MODEL"]),
+            "Overridden by ANTHROPIC_API_KEY, MIDAS_MODEL."
+        )
+        XCTAssertFalse(ProviderKeyStore.settingsFootnote(for: .openai, activeOverrides: []).contains("ANTHROPIC"))
+        XCTAssertFalse(ProviderKeyStore.settingsFootnote(for: .gemini, activeOverrides: []).contains("ANTHROPIC"))
+    }
+
     func testGeminiAuthShaped400IsARejectedKey() {
         XCTAssertEqual(
             ModelListParser.rejectedKeyMessage(status: 400, detail: "API key not valid", api: .gemini),

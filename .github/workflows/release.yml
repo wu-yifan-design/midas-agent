@@ -1,0 +1,94 @@
+name: Release
+
+# Builds Midas.app, packages the disk image, and attaches it to a GitHub Release.
+# A tag push of v* publishes that tag. workflow_dispatch publishes v<version>
+# from Info.plist, on the commit you run it from.
+#
+# The published disk image is ad-hoc signed. This job does not use a Developer ID
+# and does not notarize.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.1.0. Leave empty to use v plus CFBundleShortVersionString."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Build and package
+        env:
+          MIDAS_ADHOC: "1"
+          MIDAS_SIGN_ID: ""
+        run: bash ./build.sh
+
+      - name: Publish the disk image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${VERSION}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9] ]]; then
+            echo "Tag must look like v0.1.0 (got ${TAG})." >&2
+            exit 1
+          fi
+          DMG="build/Midas-${VERSION}.dmg"
+          if [ ! -f "$DMG" ]; then
+            echo "Expected ${DMG} from build.sh." >&2
+            exit 1
+          fi
+          HEAD_SHA="$(git rev-parse HEAD)"
+          # ^{} is the commit an annotated tag points at. A lightweight tag has no peeled form.
+          REMOTE_SHA="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1; exit}')"
+          if [ -z "$REMOTE_SHA" ]; then
+            REMOTE_SHA="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1; exit}')"
+          fi
+          if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$HEAD_SHA" ]; then
+            echo "Tag ${TAG} already points at ${REMOTE_SHA}, but this build is ${HEAD_SHA}." >&2
+            exit 1
+          fi
+
+          NOTES="$(mktemp)"
+          {
+            echo "Download \`Midas-${VERSION}.dmg\`, open it, and drag Midas to Applications."
+            echo
+            echo "This build is ad-hoc signed. If macOS says it cannot be opened, right-click Midas.app and choose Open, or run:"
+            echo
+            echo '```'
+            echo 'xattr -cr /Applications/Midas.app'
+            echo '```'
+            echo
+            echo "Requires macOS 14 or later. The first launch opens Setup for Accessibility, the microphone, and speech recognition, then a model provider and an API key."
+          } > "$NOTES"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" --clobber
+          else
+            gh release create "$TAG" "$DMG" \
+              --title "Midas ${TAG}" \
+              --notes-file "$NOTES"
+          fi

@@ -1,0 +1,60 @@
+name: CI
+
+# The app target needs a macOS SDK. SpeechAnalyzer is a macOS 26 API, so the job
+# runs on macos-26 (Xcode 26). macos-15's default SDK cannot see those symbols,
+# and the macos-14 runner image is retired.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Show the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: swift test
+
+      - name: Build Midas.app
+        # bash, not ./build.sh: a checkout without the executable bit exits
+        # "Permission denied" before the script runs. CI and MIDAS_ADHOC force
+        # an ad-hoc signature. An empty MIDAS_SIGN_ID keeps a Developer ID out
+        # of this job.
+        env:
+          MIDAS_ADHOC: "1"
+          MIDAS_SIGN_ID: ""
+        run: bash ./build.sh
+
+      - name: Check the bundle
+        run: |
+          set -euo pipefail
+          test -d build/Midas.app
+          test -x build/Midas.app/Contents/MacOS/Midas
+          test -f build/Midas.app/Contents/Info.plist
+          test -d build/Midas.app/Contents/Resources/Brand
+          shopt -s nullglob
+          dmgs=(build/Midas-*.dmg)
+          test "${#dmgs[@]}" -ge 1
+          ls -lh "${dmgs[@]}"
+          signature="$(codesign -dv --verbose=2 build/Midas.app 2>&1)"
+          printf '%s\n' "$signature"
+          printf '%s\n' "$signature" | grep -q 'Signature=adhoc'
