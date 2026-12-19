@@ -21,7 +21,7 @@ Homebrew 6 and later ask you to trust a personal tap; the fully qualified instal
 
 That disk image is ad-hoc signed and not notarized. Homebrew leaves `com.apple.quarantine` on
 `Midas.app`. If Gatekeeper says the app cannot be opened, open **System Settings → Privacy & Security**
-and choose **Open Anyway**, or run:
+and choose **Open Anyway**. macOS may ask for an administrator password. Or run:
 
 ```bash
 xattr -cr /Applications/Midas.app
@@ -101,9 +101,10 @@ start an auto-pilot on that window. If you agree:
   or when its window closes. Up to three windows can be on auto-pilot at once.
 - A command you give yourself always comes first: the auto-pilot waits its turn.
 
-**Voice.** On macOS 26 and later Midas uses Apple's newer on-device speech engine, which is more
-accurate and keeps audio on the Mac. The first launch may download its language model; until that
-finishes, and on older systems, the classic recognizer is used. Setup shows which one is active.
+**Voice.** On macOS 26 and later Midas uses Apple's newer on-device speech engine when this Mac
+supports it, and otherwise Apple's on-device dictation engine. Both keep audio on the Mac. The
+first launch may download a language model; until that finishes, and on older systems, the classic
+recognizer is used. Setup shows which one is active.
 Midas also tells the recognizer which words are on screen (button, menu and app names).
 To force the classic engine: `defaults write com.midas.prototype classicSpeech -bool YES`.
 

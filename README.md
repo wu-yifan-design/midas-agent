@@ -16,7 +16,7 @@ brew tap wu-yifan-design/midas-agent https://github.com/wu-yifan-design/midas-ag
 brew install --cask wu-yifan-design/midas-agent/midas
 ```
 
-<p align="center"><sub>If Gatekeeper blocks it, open <strong>System Settings → Privacy & Security</strong> and choose <strong>Open Anyway</strong>, or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
+<p align="center"><sub>If Gatekeeper blocks it, open <strong>System Settings → Privacy & Security</strong> and choose <strong>Open Anyway</strong> (macOS may ask for an administrator password), or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
 
 <table>
   <tr>

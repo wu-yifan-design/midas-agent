@@ -16,7 +16,8 @@ cask "midas" do
   caveats <<~EOS
     Midas is ad-hoc signed and not notarized. Homebrew leaves the download
     quarantine in place, so macOS may block the first launch. If it does, open
-    System Settings → Privacy & Security and choose Open Anyway, or run:
+    System Settings → Privacy & Security and choose Open Anyway
+    (macOS may ask for an administrator password), or run:
       xattr -cr "#{appdir}/Midas.app"
   EOS
 end

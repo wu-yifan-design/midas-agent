@@ -80,9 +80,10 @@ Not known to have been run, newest first:
 
 Things to verify by running, because they rest on assumptions:
 
-- `ModernSpeech.swift` uses SpeechAnalyzer / SpeechTranscriber (macOS 26+). Every call was checked
-  against Apple's docs, but never executed. Unknown: whether `AnalysisContext.contextualStrings`
-  actually biases `SpeechTranscriber`, and whether one analyzer per utterance is fast enough.
+- `ModernSpeech.swift` uses SpeechAnalyzer with SpeechTranscriber when `SpeechTranscriber.isAvailable`,
+  otherwise DictationTranscriber (macOS 26+). It reserves the locale with `AssetInventory` before
+  asking for the model. Unknown: whether `AnalysisContext.contextualStrings` actually biases the
+  transcriber, and whether one analyzer per utterance is fast enough.
 - `focusProblem` compares `NSWorkspace.frontmostApplication` with the target's pid. Check it does
   not refuse in apps whose windows belong to a helper process.
 - `WaveView` draws only in the dithered band behind the front and is transparent elsewhere. Check
@@ -150,7 +151,7 @@ over to `website/web/glsl.js`. `website/public/app.js` is built from `website/we
 | `Safety.swift` | Which tool calls need the user's OK, "always allow" grants, excluded apps |
 | `LocalCommands.swift` | Window commands that run without a model call |
 | `Capture.swift` | Window screenshots for the vision fallback |
-| `Speech.swift` / `ModernSpeech.swift` | Push-to-talk facade; classic recognizer and the macOS 26+ engine |
+| `Speech.swift` / `ModernSpeech.swift` | Push-to-talk facade; classic recognizer and the macOS 26+ on-device engines |
 | `Overlay.swift` | Gold frame around the target window (click-through); hosts the wave. `OverlayPanel`, the panel class all overlays use |
 | `Brand.swift` | The brand outside the gold: ink and marble colours, the serif for headings, the spark, and the art in `Resources/Brand` (wordmark, pixel "Agent", hand) |
 | `Gold.swift` | The metallic gold palette: named tones, the gradient ramp, and the same ramp as shader code |

@@ -61,7 +61,7 @@ final class SpeechListener {
         if Config.classicSpeech { return "Using the classic engine (chosen in defaults)." }
         if #available(macOS 26.0, *), let modern = modernBox as? ModernTranscriber {
             return modern.isReady
-                ? "Using Apple's new on-device engine."
+                ? modern.readyStatus
                 : "New engine: \(modern.status). Using the classic engine meanwhile."
         }
         return "Using the classic engine (the new one needs macOS 26)."
