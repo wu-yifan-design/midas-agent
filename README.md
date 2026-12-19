@@ -1,253 +1,61 @@
-# Midas 0.1
+<p align="center">
+  <img src="website/public/assets/app-icon-180.png" width="144" alt="Midas app icon: a marble hand touching a spark">
+</p>
 
-Hold a hotkey, point at any window, say what you want. The window gets a gold frame, its controls
-become a toolset for the model, and the command is carried out.
+<h1 align="center">Midas</h1>
 
-## Install
+<p align="center">Hold a hotkey, point at any window, say what you want. It carries it out.</p>
 
-Needs macOS 14 or later.
+<p align="center">
+  <a href="https://github.com/wu-yifan-design/midas-agent/releases/latest"><strong>Download for macOS</strong></a><br>
+  <sub>macOS 14 or later · the disk image is not notarized</sub>
+</p>
 
-### Download
+<p align="center"><sub>If Gatekeeper blocks it, right-click Midas and choose <strong>Open</strong>, or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
 
-The latest disk image is on
-[GitHub Releases](https://github.com/wu-yifan-design/midas-agent/releases/latest).
-Open it and drag Midas to Applications.
+<table>
+  <tr>
+    <td align="center" width="25%"><b>1 · Hold</b><br><code>⌃⌥Space</code><br><sub>A gold frame follows the cursor.</sub></td>
+    <td align="center" width="25%"><b>2 · Point</b><br>the window<br><sub>Nothing else to open.</sub></td>
+    <td align="center" width="25%"><b>3 · Say it</b><br>then let go<br><sub>Or press <code>⌃⌥T</code> and type.</sub></td>
+    <td align="center" width="25%"><b>4 · It’s done</b><br>in that window<br><sub>Delete, send, and pay ask first.</sub></td>
+  </tr>
+</table>
 
-Release builds are ad-hoc signed until the app is notarized with an Apple Developer ID. If
-Gatekeeper says the app cannot be opened, right-click `Midas.app` and choose **Open**, or run:
+The hand in the menu bar opens **Setup** the first time: Accessibility, the microphone, speech, and a model key.
 
-```bash
-xattr -cr /Applications/Midas.app
-```
+## Shortcuts
 
-The Setup window opens on first launch. It shows each permission with a live status and a button to
-grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
-hand icon in the menu bar → **Setup…**. The Model row's **Set up…** opens **Settings…**.
+| | |
+| --- | --- |
+| Point and talk | Hold `⌃⌥Space`, speak, release |
+| Type instead | `⌃⌥T` |
+| Answer a card | Click, `Return`, a number, or say it |
+| Stop this command | `Esc`, or the stop button on the notch |
+| Stop everything | Menu bar → **Stop Everything** |
 
-### Build from source
+Ask it to keep watching and it offers an auto-pilot on that window, for up to 30 minutes. Password fields are never filled.
 
-Needs Xcode, or the Xcode command-line tools.
+## Providers
+
+Paste a key in **Settings…**, or set the variable. Anthropic is the default. The default model is `claude-haiku-5-5`.
+
+| Provider | Environment key |
+| --- | --- |
+| Anthropic | `ANTHROPIC_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` |
+| Google Gemini | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` |
+| OpenRouter, DeepSeek, Kimi, Kimi (China), Zhipu GLM, MiniMax, Custom | `ANTHROPIC_API_KEY` |
+
+## Build it yourself
 
 ```bash
 ./build.sh
 open build/Midas.app
 ```
 
-`./build.sh` also writes `build/Midas-0.1.0.dmg`, a disk image with the app and an Applications
-shortcut. On a Mac it signs with a self-signed "Midas Local Signing" certificate, created on first
-run, so permission grants survive rebuilds. `CI=true` (set by GitHub Actions) or `MIDAS_ADHOC=1`
-signs ad-hoc instead: no login keychain and no `tccutil reset`. `MIDAS_SKIP_TCC_RESET=1` keeps the
-local certificate but skips that reset. `MIDAS_SIGN_ID` selects a Developer ID identity already in
-the keychain, with the hardened runtime, ready to notarize.
+Needs Xcode or the command-line tools. `swift test` checks the provider wiring and does not launch the app.
 
-```bash
-swift test
-```
-
-`swift test` checks the provider list, pasted keys, per-provider key lookup, model ids, and the
-OpenAI and Gemini translation. It does not launch the app. GitHub Actions runs `swift test` and
-`./build.sh` on macOS for every push to `main` and every pull request.
-
-## Model providers
-
-Pick one in **Settings…**, paste a key, and fetch that provider's model list. Each provider's key
-is stored on its own in the Keychain. A set environment variable wins over that provider's saved
-key only, and one provider's variable is not sent to another. Anthropic is the default. The default
-model is `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL` override the saved address and model.
-
-| Provider | How Midas calls it | Environment key |
-| --- | --- | --- |
-| Anthropic | Messages API | `ANTHROPIC_API_KEY` |
-| OpenAI | Chat Completions | `OPENAI_API_KEY` |
-| Google Gemini | `generateContent` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` |
-| OpenRouter, DeepSeek, Kimi, Kimi (China), Zhipu GLM, MiniMax | Anthropic Messages, at that provider's address | `ANTHROPIC_API_KEY` |
-| Custom endpoint | Anthropic Messages, including a LiteLLM proxy | `ANTHROPIC_API_KEY` |
-
-## Use
-
-| Action | Keys |
-| --- | --- |
-| Point + talk | Hold `⌃⌥Space`, hover the window, speak, release |
-| Type instead of talk | `⌃⌥T` while hovering the window |
-| Answer a prompt | Click a button, press `Return` or its number, or hold `⌃⌥Space` and say it |
-| Type an answer to a question | `⌃⌥T` while the question is showing |
-| Skip a prompt / stop a running command | `Esc`, or the stop button on the window's notch |
-| Stop everything, auto-pilots included | Menu-bar icon → **Stop Everything** |
-
-**Prompts.** When Midas needs something from you, a card appears over the window. It never takes
-keyboard focus from the app being driven.
-
-- *Permission:* before a risky action it offers **Allow once**, **Always allow this in <app>** and
-  **Skip**. "Always" is remembered per app and per kind of action (for example, delete in Finder),
-  is never offered for anything involving money, and can be cleared from the menu.
-- *Questions:* when a command is ambiguous in a way that matters, the model asks one short question,
-  usually with numbered choices.
-
-**Context.** Each window has its own conversation. It lasts five minutes after that window's last
-command, so "no, the other one" works even after you have been to another window and back. Midas
-remembers up to six windows; a conversation that grows past 30 messages starts over.
-
-**Stop.** While Midas works on a window, a black notch hangs from the middle of that window's top
-edge, showing what Midas is doing, with a stop button. Clicking it, or pressing `Esc`, ends the
-command at once.
-
-**Auto-pilot.** Ask for something sustained ("keep accepting these as they come in", "watch this
-build and tell me when it fails", "whenever a new row appears, mark it read") and Midas offers to
-start an auto-pilot on that window. If you agree:
-
-- The window gets a gold edge whose glow fades into the window as a fine dither and pulses slowly,
-  and an **Auto-pilot** notch. The pulse deepens and speeds up while it acts. Rest the pointer on the notch to see the task and how long
-  it has run. Its stop button ends it; so does saying "stop auto-pilot" to that
-  window.
-- It looks at the window every few seconds and only calls the model when something has changed.
-  While nothing needs doing it checks less often.
-- Clicks and menu commands happen in the background. When it has to type, it switches to its window
-  for a moment and switches back to the app you were in.
-- Risky actions still ask first, with a card you answer by clicking.
-- It stops itself after 30 minutes or 40 model calls, whichever comes first, when the goal is met,
-  or when its window closes. Up to three windows can be on auto-pilot at once.
-- A command you give yourself always comes first: the auto-pilot waits its turn.
-
-**Voice.** On macOS 26 and later Midas uses Apple's newer on-device speech engine, which is more
-accurate and keeps audio on the Mac. The first launch may download its language model; until that
-finishes, and on older systems, the classic recognizer is used. Setup shows which one is active.
-Midas also tells the recognizer which words are on screen (button, menu and app names).
-To force the classic engine: `defaults write com.midas.prototype classicSpeech -bool YES`.
-
-## What 0.1 includes
-
-- **Enforced safety.** Code, not the model, decides when to ask. Clicking or choosing anything
-  labelled delete, send, pay, quit and similar, destructive shortcuts, and Return in messaging apps
-  all pause for `Return` / `Esc`. Password fields are never filled. Apps on the excluded list
-  (password managers and terminals by default) are refused outright.
-- **Activity log.** Every command, each action taken and the outcome go to
-  `~/Library/Logs/Midas/activity.jsonl`. It stays on the Mac.
-- **Screenshot fallback.** When a window exposes almost no controls (canvas apps, some web apps),
-  the model gets a screenshot and can click by coordinates. Needs Screen Recording.
-- **Instant window commands.** "Left half", "fill the screen", "center", "minimize", "scroll down"
-  run locally with no model call.
-- **Change-only updates and self-check.** After each action the model receives only what changed.
-  "No visible change" tells it the action did not work, so it tries another way.
-- **Follow-ups.** A second command on the same window continues that window's conversation.
-- **Setup window, settings and recent commands** in the menu. Settings cover the hotkey, speech
-  language, excluded apps, the confirmation switch, and the model connection: a provider, its key,
-  and a model chosen from the list the provider returns.
-
-## Settings
-
-Menu-bar icon → **Settings…**
-
-- **Hotkey:** one of five presets for hold-to-talk.
-- **Speech language:** a locale id such as `en-US` or `zh-CN`; empty uses the system language.
-- **Excluded apps:** comma-separated app names Midas will not touch.
-- **Risky actions:** turn the confirmation step off (not recommended).
-- **Provider:** Anthropic (the default), OpenAI, Google Gemini, OpenRouter, DeepSeek, Kimi,
-  Kimi (China), Zhipu GLM, MiniMax, or a custom endpoint. Choosing one fills in its address.
-  **Get a key…** opens that provider's key page. Anthropic and the compatible presets use the
-  Anthropic Messages API. OpenAI is Chat Completions at `api.openai.com`. Google Gemini is Google's
-  own `generateContent` API. Tool calls and screenshots are translated for those two. Custom stays
-  an Anthropic Messages address, such as a LiteLLM proxy.
-- **API key:** pasted here and stored in the Keychain for the provider you are editing. Switching
-  provider does not reuse another provider's key. Leave the field empty to keep that provider's saved
-  key. A key saved before providers had separate items still loads for the provider it belonged to.
-  Surrounding quotes and a leading `Bearer` are removed; the key itself is unchanged.
-  The variable that wins depends on the provider in use: `OPENAI_API_KEY` for OpenAI,
-  `GEMINI_API_KEY` then `GOOGLE_API_KEY` for Gemini, and `ANTHROPIC_API_KEY` for Anthropic and
-  the Anthropic-compatible presets, including Custom. A blank variable falls back to that
-  provider's saved key. One provider's variable is not sent to another.
-- **Model:** type an id, or **Fetch models** and pick from the searchable list the provider returns.
-  The id saved is the one that list uses. OpenRouter's Messages list spells its auto router as
-  `anthropic/openrouter/auto[1m]`, and choosing OpenRouter rewrites the shorter `openrouter/auto`
-  hint to that id once the list is fetched. **Test** checks the key and that the chosen model is on
-  that list. OpenRouter's model list is public, so its key is also checked with
-  `GET https://openrouter.ai/api/v1/key`. The default model is `claude-haiku-5-5`.
-  `MIDAS_MODEL` wins when it is set.
-- **Base URL:** filled in by the provider. Editable only for a custom endpoint. A pasted address may
-  include `/v1` or `/v1/messages`; Midas strips those. OpenAI's preset address includes `/v1`; the
-  saved root is what remains, and requests go to `/v1/chat/completions`. Gemini's `/v1beta` is kept.
-  `MIDAS_BASE_URL` wins when it is set.
-
-Step limit and outline size are in `Sources/Midas/Config.swift`.
-
-## Measuring quality
-
-- `eval/commands.md` is a starter set of 30 commands with a pass column. Swap in your users' apps.
-- `python3 eval/summarize.py` reads the activity log and prints outcomes, timings and per-app rates.
-
-## App icon
-
-`Resources/AppIcon.icns` is drawn by `python3 tools/make_icon.py [touch|serif|bust|brand|…]`
-(needs Pillow and numpy). Rerun it with another name to switch symbols, then rebuild.
-
-## Signing for distribution
-
-```bash
-MIDAS_SIGN_ID="Developer ID Application: Your Name (TEAMID)" ./build.sh
-```
-
-This signs with a stable identity and the hardened runtime, and prints the notarization commands.
-A stable signature is what lets permissions survive updates and lets an administrator pre-approve
-Accessibility with a device-management privacy profile.
-
-## How it works
-
-| File | Role |
-| --- | --- |
-| `App.swift`, `AppDelegate.swift` | Menu-bar app and the listen → run → finish state machine |
-| `HotKey.swift` | Global hold/release hotkeys (Carbon, no permission needed) |
-| `Accessibility.swift` | Finds the window under the cursor, outlines its controls, executes actions |
-| `Agent.swift` | Tool-use loop: outline + command in, tool calls out |
-| `Safety.swift` | Which actions need confirmation, which apps are off limits |
-| `LocalCommands.swift` | Window commands that run without the model |
-| `Capture.swift` | Window screenshots for the vision fallback |
-| `Speech.swift` | Push-to-talk transcription, on-device when available |
-| `Overlay.swift`, `SetupWindow.swift` | Gold frame around the target window; first-run checklist |
-| `SettingsWindow.swift`, `Sources/MidasCore/` | Settings, and the provider presets, key cleanup, and OpenAI/Gemini translation |
-| `Brand.swift` | Brand colours, heading type, the spark, and the art in `Resources/Brand` |
-| `Gold.swift` | The metallic gold palette shared by all of the above |
-| `Wave.swift` | The dithered golden wave sent out from the notch when a command is locked in |
-| `PromptPanel.swift` | The card for permission requests and the model's questions |
-| `Notch.swift` | The notch on a window's top edge: status text and the stop button |
-| `AutopilotFrame.swift` | The gold line and pulsing dither glow around a window on auto-pilot |
-| `Autopilot.swift` | Runs auto-pilots and keeps their notches and frames on their windows |
-| `ModernSpeech.swift` | Apple's newer on-device speech engine (macOS 26+) |
-| `ActivityLog.swift`, `Config.swift` | Local log; settings, key lookup |
-
-## Known limits
-
-- **Permissions are tied to the signature.** `build.sh` on your Mac signs with a self-signed
-  "Midas Local Signing" certificate that it creates in your login keychain on first run, so grants
-  survive rebuilds on this Mac. The first build with it clears the old grants; grant them once more
-  in Setup. The first signing asks for your login password: choose Always Allow. A disk image from
-  GitHub Releases is ad-hoc signed, so replacing it, or building on another Mac, counts as a
-  different app and macOS asks for the permissions again.
-- **Confirmation has blind spots.** It keys off labels and known shortcuts. A coordinate click on an
-  unlabelled canvas button, or Return in a web-based chat inside a browser, is not caught.
-- **Auto-pilot needs readable controls.** It notices change through the window's accessibility
-  outline, so it is blind on canvas apps that expose none. A window that changes constantly (a clock,
-  a live chart) uses up the 40 model calls sooner.
-- **Auto-pilot and follow-ups are separate.** Once a window is on auto-pilot, a new command to that
-  window starts its own conversation rather than sharing the auto-pilot's.
-- **Responses are not streamed.** Each step waits for the model's full reply.
-- **The microphone is not kept warm**, by choice: an always-on mic shows the recording indicator
-  permanently. The first syllable can be clipped if you speak the instant you press.
-- **Web text fields** sometimes ignore `set_value`; the model is told to click and type instead.
-- **Privacy:** the pointed window's visible text, and a screenshot when the fallback is used, are
-  sent to the model provider chosen in Settings with each command. Anthropic is the default until
-  you pick another.
-
-## Website
-
-`website/` is the launch page: a static site with an interactive hero and a demo of the four steps.
-See `website/README.md`.
-
-## Contributing and licence
-
-Issues and pull requests are welcome. `swift test` is the check that does not need the app, and CI
-runs it together with `./build.sh` on a Mac. A change that touches behaviour still needs the rows of
-`eval/commands.md` that it affects, run on a Mac. See `CONTRIBUTING.md`, and `CLAUDE.md` for how the
-code is laid out and the safety rules that must keep holding. To report a vulnerability, see
-`SECURITY.md`.
-
-Midas is released under the MIT licence (`LICENSE`). The bundled fonts, Cormorant Upright and Inter,
-are under the SIL Open Font License (texts in `Resources/Brand/Fonts`).
+Details, settings, signing, and the file map are in [docs/reference.md](docs/reference.md).
+Contributing is in [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through [SECURITY.md](SECURITY.md).
+Midas is [MIT](LICENSE). The bundled fonts are SIL Open Font License.
