@@ -1,58 +1,45 @@
 <p align="center">
-  <img src="website/public/assets/app-icon-180.png" width="144" alt="Midas app icon: a marble hand touching a spark">
+  <img src="website/public/assets/app-icon-180.png" width="80" alt="">
 </p>
 
 <h1 align="center">Midas</h1>
 
-<p align="center">Hold a hotkey, point at any window, say what you want. It carries it out.</p>
+<p align="center"><strong>A lightweight window agent for macOS.</strong><br>
+Point at a window. Say what you want. Midas clicks and types for you.</p>
 
 <p align="center">
-  <a href="https://github.com/wu-yifan-design/midas-agent/releases/latest"><strong>Download for macOS</strong></a><br>
-  <sub>macOS 14 or later · the disk image is not notarized</sub>
+  <a href="https://github.com/wu-yifan-design/midas-agent/releases/latest"><strong>Download for macOS 14+</strong></a> ·
+  <a href="#install">Homebrew</a> ·
+  <a href="docs/reference.md">Guide</a>
 </p>
+
+![Illustration of Midas highlighting a checklist window in gold while listening for “Check off Pack camera.”](docs/window.svg)
+
+**Hold `⌃⌥Space`** and point at a window. When the gold frame appears, speak and release to run.<br>
+**Type instead** with `⌃⌥T`. **Stop** with `Esc`.
+
+Midas asks before sending or deleting. For recurring tasks, approve **Auto-pilot** to watch the selected window for up to 30 minutes.
+
+## Install
+
+[Download the DMG](https://github.com/wu-yifan-design/midas-agent/releases/latest) and drag Midas to Applications. The app is ad-hoc signed and not notarized. If blocked, choose **System Settings → Privacy & Security → Open Anyway**.
+
+<details>
+<summary>Install with Homebrew</summary>
 
 ```bash
 brew tap wu-yifan-design/midas-agent https://github.com/wu-yifan-design/midas-agent
 brew install --cask wu-yifan-design/midas-agent/midas
 ```
 
-<p align="center"><sub>If Gatekeeper blocks it, open <strong>System Settings → Privacy & Security</strong> and choose <strong>Open Anyway</strong> (macOS may ask for an administrator password), or run <code>xattr -cr /Applications/Midas.app</code>.</sub></p>
+</details>
 
-<table>
-  <tr>
-    <td align="center" width="25%"><b>1 · Hold</b><br><code>⌃⌥Space</code><br><sub>A gold frame follows the cursor.</sub></td>
-    <td align="center" width="25%"><b>2 · Point</b><br>the window<br><sub>Nothing else to open.</sub></td>
-    <td align="center" width="25%"><b>3 · Say it</b><br>then let go<br><sub>Or press <code>⌃⌥T</code> and type.</sub></td>
-    <td align="center" width="25%"><b>4 · It’s done</b><br>in that window<br><sub>Delete, send, and pay ask first.</sub></td>
-  </tr>
-</table>
+Open Midas from the menu bar, grant the requested permissions, and add your API key. Choose Anthropic, OpenAI, Gemini, or [another provider](docs/reference.md#settings).
 
-The hand in the menu bar opens **Setup** the first time: Accessibility, the microphone, speech, and a model key.
+Your provider receives window text and sometimes a screenshot. [Privacy and local logs](SECURITY.md#what-to-expect)
 
-## Shortcuts
-
-| | |
-| --- | --- |
-| Point and talk | Hold `⌃⌥Space`, speak, release |
-| Type instead | `⌃⌥T` |
-| Answer a card | Click, `Return`, a number, or say it |
-| Stop this command | `Esc`, or the stop button on the notch |
-| Stop everything | Menu bar → **Stop Everything** |
-
-Ask it to keep watching and it offers an auto-pilot on that window, for up to 30 minutes. Password fields are never filled.
-
-## Providers
-
-Paste a key in **Settings…**, or set the variable. Anthropic is the default. The default model is `claude-haiku-5-5`.
-
-| Provider | Environment key |
-| --- | --- |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| Google Gemini | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` |
-| OpenRouter, DeepSeek, Kimi, Kimi (China), Zhipu GLM, MiniMax, Custom | `ANTHROPIC_API_KEY` |
-
-## Build it yourself
+<details>
+<summary>Build from source</summary>
 
 ```bash
 ./build.sh
@@ -61,6 +48,6 @@ open build/Midas.app
 
 Needs Xcode or the command-line tools. `swift test` checks the provider wiring and does not launch the app.
 
-Details, settings, signing, and the file map are in [docs/reference.md](docs/reference.md).
-Contributing is in [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through [SECURITY.md](SECURITY.md).
-Midas is [MIT](LICENSE). The bundled fonts are SIL Open Font License.
+</details>
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Font licenses](Resources/Brand/Fonts)

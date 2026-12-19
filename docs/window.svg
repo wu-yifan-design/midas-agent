@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340" font-family="Helvetica, Arial, sans-serif">
+  <title>Midas targets the Notes window while another window stays in the background</title>
+  <defs>
+    <linearGradient id="gold" x2="1" y2="1">
+      <stop stop-color="#b88737"/><stop offset=".48" stop-color="#ffe4a0"/><stop offset="1" stop-color="#d89e43"/>
+    </linearGradient>
+  </defs>
+  <rect width="1000" height="340" rx="22" fill="#191816"/>
+  <g transform="translate(440 34)">
+    <g opacity=".55">
+      <rect x="95" width="422" height="217" rx="14" fill="#383632" stroke="#686560"/>
+      <path d="M96 40H517" stroke="#686560"/>
+      <path d="M449 65H496M449 82H482M449 99H490" stroke="#716d66" stroke-width="6" stroke-linecap="round"/>
+    </g>
+    <rect y="35" width="448" height="232" rx="16" stroke="url(#gold)" stroke-width="4" fill="#fcfaf5"/>
+    <path d="M1 83H447" stroke="#dedbd5"/>
+    <circle cx="23" cy="59" r="6" fill="#ff635b"/><circle cx="43" cy="59" r="6" fill="#ffbf41"/><circle cx="63" cy="59" r="6" fill="#38c859"/>
+    <path d="M150 34h148v16q0 16-16 16H166q-16 0-16-16Z" fill="#201e19"/>
+    <circle cx="176" cy="49" r="4" fill="#ffdb8d"/>
+    <text x="191" y="54" font-size="15" fill="#ffe5ae">Listening</text>
+    <text x="32" y="128" font-size="25" font-weight="bold" fill="#282622">Trip checklist</text>
+    <g stroke="#ba862e" stroke-width="2" fill="none">
+      <circle cx="43" cy="164" r="9"/><circle cx="43" cy="198" r="9"/><circle cx="43" cy="232" r="9"/>
+    </g>
+    <g font-size="18" fill="#46413a">
+      <text x="65" y="170">Book train tickets</text>
+      <text x="65" y="204">Pack camera</text>
+      <text x="65" y="238">Download maps</text>
+    </g>
+    <path d="M312 178l4 40 9-11 9 17 7-4-9-17 14-1Z" stroke="white" stroke-width="2" fill="#171614"/>
+  </g>
+  <g transform="translate(51 121)" stroke="#efc376" stroke-width="4" stroke-linecap="round">
+    <path d="M0 -3V3M9 -10V10M18 -17V17M27 -7V7M36 -12V12M45 -4V4"/>
+  </g>
+  <g fill="#fff6e3" font-family="Georgia, serif" font-size="38">
+    <text x="47" y="186">“Check off</text>
+    <text x="47" y="232">Pack camera.”</text>
+  </g>
+</svg>
