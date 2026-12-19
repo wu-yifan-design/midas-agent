@@ -17,9 +17,10 @@ open build/Midas.app
 
 GitHub Actions (`.github/workflows/ci.yml`) runs both on `macos-26` for every push to `main` and
 every pull request. The app uses macOS 26 speech APIs, so an older runner image cannot compile it.
+The workflows call `bash ./build.sh`, so a missing executable bit does not stop the job.
 A version tag `v*` (or **Run workflow** on Release) builds the disk image and attaches it to a
-GitHub Release. That build is ad-hoc signed. `MIDAS_SIGN_ID` still selects a Developer ID when the
-certificate is in the keychain; this repository's release job does not notarize.
+GitHub Release. That disk image is ad-hoc signed. The release job does not apply a Developer ID
+and does not notarize.
 
 On your own Mac, `./build.sh` creates a stable "Midas Local Signing" certificate so Accessibility
 grants survive rebuilds. Set `MIDAS_ADHOC=1` to skip that, or `MIDAS_SKIP_TCC_RESET=1` to keep the

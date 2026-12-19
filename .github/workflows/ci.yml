@@ -35,7 +35,14 @@ jobs:
         run: swift test
 
       - name: Build Midas.app
-        run: ./build.sh
+        # bash, not ./build.sh: a checkout without the executable bit exits
+        # "Permission denied" before the script runs. CI and MIDAS_ADHOC force
+        # an ad-hoc signature. An empty MIDAS_SIGN_ID keeps a Developer ID out
+        # of this job.
+        env:
+          MIDAS_ADHOC: "1"
+          MIDAS_SIGN_ID: ""
+        run: bash ./build.sh
 
       - name: Check the bundle
         run: |
@@ -47,4 +54,7 @@ jobs:
           shopt -s nullglob
           dmgs=(build/Midas-*.dmg)
           test "${#dmgs[@]}" -ge 1
-          codesign -dv --verbose=2 build/Midas.app
+          ls -lh "${dmgs[@]}"
+          signature="$(codesign -dv --verbose=2 build/Midas.app 2>&1)"
+          printf '%s\n' "$signature"
+          printf '%s\n' "$signature" | grep -q 'Signature=adhoc'

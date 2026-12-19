@@ -4,10 +4,8 @@ name: Release
 # A tag push of v* publishes that tag. workflow_dispatch publishes v<version>
 # from Info.plist, on the commit you run it from.
 #
-# Signing is ad-hoc unless MIDAS_SIGN_ID is set in the environment of this job.
-# A Developer ID also needs the certificate and private key in the runner's
-# keychain; the identity name alone makes codesign fail. Notarization
-# (notarytool, stapler) stays a follow-up once that certificate exists.
+# The published disk image is ad-hoc signed. This job does not use a Developer ID
+# and does not notarize.
 
 on:
   push:
@@ -36,14 +34,14 @@ jobs:
 
       - name: Build and package
         env:
-          MIDAS_SIGN_ID: ${{ secrets.MIDAS_SIGN_ID }}
-        run: ./build.sh
+          MIDAS_ADHOC: "1"
+          MIDAS_SIGN_ID: ""
+        run: bash ./build.sh
 
       - name: Publish the disk image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
-          MIDAS_SIGN_ID: ${{ secrets.MIDAS_SIGN_ID }}
         run: |
           set -euo pipefail
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
@@ -78,15 +76,11 @@ jobs:
           {
             echo "Download \`Midas-${VERSION}.dmg\`, open it, and drag Midas to Applications."
             echo
-            if [ -n "${MIDAS_SIGN_ID:-}" ]; then
-              echo "Signed with \`${MIDAS_SIGN_ID}\`. This workflow does not notarize or staple the disk image, so Gatekeeper can still warn until that step is added. Right-click Midas.app and choose Open."
-            else
-              echo "This build is ad-hoc signed, until a Developer ID notarization is added. If macOS says it cannot be opened, right-click Midas.app and choose Open, or run:"
-              echo
-              echo '```'
-              echo 'xattr -cr /Applications/Midas.app'
-              echo '```'
-            fi
+            echo "This build is ad-hoc signed. If macOS says it cannot be opened, right-click Midas.app and choose Open, or run:"
+            echo
+            echo '```'
+            echo 'xattr -cr /Applications/Midas.app'
+            echo '```'
             echo
             echo "Requires macOS 14 or later. The first launch opens Setup for Accessibility, the microphone, and speech recognition, then a model provider and an API key."
           } > "$NOTES"
