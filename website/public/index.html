@@ -200,7 +200,8 @@
           <p class="meta">Version 0.1 <span>:</span> macOS 14 or later <span>:</span> Open source, MIT</p>
           <ul class="notes">
             <li>Download the disk image from <a href="https://github.com/wu-yifan-design/midas-agent/releases/latest">GitHub Releases</a>, open it, and drag Midas to Applications. It needs macOS 14 or later.</li>
-            <li>Releases are ad-hoc signed until a Developer ID notarization is added. If Gatekeeper says the app cannot be opened, right-click Midas and choose Open, or run <code>xattr -cr /Applications/Midas.app</code>.</li>
+            <li>Or install with Homebrew: <code>brew tap wu-yifan-design/midas-agent https://github.com/wu-yifan-design/midas-agent</code>, then <code>brew install --cask wu-yifan-design/midas-agent/midas</code>.</li>
+            <li>Releases are ad-hoc signed until a Developer ID notarization is added. Homebrew leaves the download quarantine in place. If Gatekeeper says the app cannot be opened, open System Settings → Privacy &amp; Security and choose Open Anyway, or run <code>xattr -cr /Applications/Midas.app</code>.</li>
             <li>To build it yourself, clone the repository and run <code>./build.sh</code>. That needs Xcode or the command-line tools.</li>
             <li>The first launch opens Setup for Accessibility, the microphone and speech recognition. On the Model row, pick Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Kimi, Zhipu GLM, MiniMax, or a custom endpoint, paste a key, and choose a model.</li>
             <li>Delete, send, pay and the like ask first. Password fields are never read or filled.</li>

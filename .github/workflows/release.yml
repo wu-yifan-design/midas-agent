@@ -76,7 +76,7 @@ jobs:
           {
             echo "Download \`Midas-${VERSION}.dmg\`, open it, and drag Midas to Applications."
             echo
-            echo "This build is ad-hoc signed. If macOS says it cannot be opened, right-click Midas.app and choose Open, or run:"
+            echo "This build is ad-hoc signed. If macOS says it cannot be opened, open System Settings → Privacy & Security and choose Open Anyway, or run:"
             echo
             echo '```'
             echo 'xattr -cr /Applications/Midas.app'
