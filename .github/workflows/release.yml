@@ -74,6 +74,10 @@ jobs:
 
           NOTES="$(mktemp)"
           {
+            if [ -f "docs/releases/v${VERSION}.md" ]; then
+              cat "docs/releases/v${VERSION}.md"
+              echo
+            fi
             echo "Download \`Midas-${VERSION}.dmg\`, open it, and drag Midas to Applications."
             echo
             echo "This build is ad-hoc signed. If macOS says it cannot be opened, open System Settings → Privacy & Security and choose Open Anyway (macOS may ask for an administrator password), or run:"
