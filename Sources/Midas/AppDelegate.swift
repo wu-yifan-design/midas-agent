@@ -200,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notch.show(.listening, status: "Listening", over: target?.frame)
         overlay.setPulse(true)
         tracker = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.trackCursor() }
+            MainActor.assumeIsolated { self?.trackCursor() }
         }
     }
 
@@ -208,7 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func trackCursor() {
         guard state == .listening else { return }
         guard let found = WindowPicker.underCursor(reusing: target) else { return }
-        let moved = target == nil || target?.pid != found.pid || target?.frame != found.frame
+        let moved = target == nil || target?.pid != found.pid || target?.windowID != found.windowID || target?.frame != found.frame
         target = found
         if moved {
             overlay.show(axFrame: found.frame)
@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startFollowing() {
         follower?.invalidate()
         follower = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.follow() }
+            MainActor.assumeIsolated { self?.follow() }
         }
     }
 
@@ -304,10 +304,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Simple window commands run right here, with no model call.
         if let local = LocalCommand.match(command) {
             overlay.flash()
-            let message = perform(local, on: target)
-            log(command: command, app: target.appName, outcome: "ok", message: message,
-                started: started, steps: [], local: true)
-            return finish(message, ok: true)
+            run = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let (message, landed) = await self.perform(local, on: target)
+                if let landed {
+                    self.overlay.show(axFrame: landed)
+                    self.notch.place(over: landed)
+                }
+                self.log(command: command, app: target.appName, outcome: "ok", message: message,
+                         started: started, steps: [], local: true)
+                self.finish(message, ok: true)
+            }
+            return
         }
 
         guard let apiKey = Config.apiKey else {
@@ -457,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                      started: Date, steps: [[String: Any]], local: Bool) {
         let seconds = (Date().timeIntervalSince(started) * 10).rounded() / 10
         let record: [String: Any] = [
-            "time": ISO8601DateFormatter().string(from: started),
+            "time": ActivityLog.timestamp(started),
             "app": app,
             "command": command,
             "outcome": outcome,
@@ -630,7 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         autopilots.onChecked = { goal, app, steps in
             // Straight to the log, not through `log`: a check is not something for the Recent menu.
             ActivityLog.shared.append([
-                "time": ISO8601DateFormatter().string(from: Date()),
+                "time": ActivityLog.timestamp(Date()),
                 "app": app,
                 "command": "Auto-pilot check: " + goal,
                 "outcome": "check",
@@ -658,6 +666,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let words = AXController().vocabulary(target)
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                if self.hintCache.count >= 24 {
+                    self.hintCache = self.hintCache.filter { NSRunningApplication(processIdentifier: $0.key) != nil }
+                }
                 self.hintCache[target.pid] = words
                 if self.state == .listening, self.target?.pid == target.pid {
                     self.speech.updateHints(words)
@@ -720,29 +731,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Maps what was said to one of the prompt's buttons, or nil when it is a free-form answer.
     private func spokenChoice(_ text: String, _ waiting: PendingPrompt) -> Int? {
-        let lowered = text.lowercased()
-        let words = Set(lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
-
-        if waiting.isPermission {
-            // "No" wins over "yes": "don't do it" must never allow.
-            let no: Set<String> = ["no", "nope", "not", "don", "skip", "cancel", "stop", "deny", "never"]
-            let yes: Set<String> = ["yes", "yeah", "yep", "sure", "ok", "okay", "allow", "confirm", "proceed", "do", "go"]
-            if !words.isDisjoint(with: no) { return waiting.buttons.count - 1 }
-            if words.contains("always") { return waiting.buttons.count == 3 ? 1 : 0 }
-            if !words.isDisjoint(with: yes) { return 0 }
-            return nil
-        }
-
-        let said = lowered.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        if let exact = waiting.options.firstIndex(where: { $0.lowercased() == said }) { return exact }
-        if words.count <= 3 {
-            let ordinals: [Set<String>] = [["1", "one", "first"], ["2", "two", "second"], ["3", "three", "third"],
-                                           ["4", "four", "fourth"], ["5", "five", "fifth"]]
-            for (index, names) in ordinals.enumerated() where index < waiting.options.count {
-                if !words.isDisjoint(with: names) { return index }
-            }
-        }
-        return nil
+        SpokenChoice.match(
+            text: text,
+            isPermission: waiting.isPermission,
+            buttonCount: waiting.buttons.count,
+            options: waiting.options
+        )
     }
 
     /// ⌃⌥T while a question is showing: type the answer instead of saying it.
@@ -769,7 +763,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
             // Give keyboard focus back to the app being driven before the run continues.
-            self.ax.activate(target)
+            let controller = self.ax
+            await Task.detached(priority: .userInitiated) {
+                controller.activate(target)
+            }.value
             guard self.state == .working else { return }
             self.armEscape()
             if answered, !text.isEmpty {
@@ -782,46 +779,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Local commands
 
-    private func perform(_ command: LocalCommand, on target: Target) -> String {
+    private func perform(_ command: LocalCommand, on target: Target) async -> (message: String, landed: CGRect?) {
         let area = usableScreenArea(around: target.frame)
-        let current = axFrame(target.window) ?? target.frame
-        let frame: CGRect
-        let message: String
-
-        switch command {
-        case .left:
-            frame = CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
-            message = "Left half"
-        case .right:
-            frame = CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height)
-            message = "Right half"
-        case .top:
-            frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2)
-            message = "Top half"
-        case .bottom:
-            frame = CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2)
-            message = "Bottom half"
-        case .fill:
-            frame = area
-            message = "Filled the screen"
-        case .center:
-            frame = CGRect(x: area.midX - current.width / 2, y: area.midY - current.height / 2,
-                           width: current.width, height: current.height)
-            message = "Centered"
-        case .minimize:
-            axSet(target.window, "AXMinimized", kCFBooleanTrue)
-            return "Minimized"
-        case .scroll(let direction):
-            _ = ax.scroll(nil, direction: direction, amount: 12, target)
-            return "Scrolled \(direction)"
-        case .stopAutopilot:
-            return stopAutopilot(on: target) ? "Auto-pilot stopped" : "No auto-pilot on this window"
+        if case .stopAutopilot = command {
+            let stopped = stopAutopilot(on: target)
+            return (stopped ? "Auto-pilot stopped" : "No auto-pilot on this window", nil)
         }
+        let controller = ax
+        return await Task.detached(priority: .userInitiated) {
+            let current = axFrame(target.window) ?? target.frame
+            let frame: CGRect
+            let message: String
 
-        let landed = ax.setFrame(frame, target)
-        overlay.show(axFrame: landed)
-        notch.place(over: landed)
-        return message
+            switch command {
+            case .left:
+                frame = CGRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
+                message = "Left half"
+            case .right:
+                frame = CGRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height)
+                message = "Right half"
+            case .top:
+                frame = CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2)
+                message = "Top half"
+            case .bottom:
+                frame = CGRect(x: area.minX, y: area.midY, width: area.width, height: area.height / 2)
+                message = "Bottom half"
+            case .fill:
+                frame = area
+                message = "Filled the screen"
+            case .center:
+                frame = CGRect(x: area.midX - current.width / 2, y: area.midY - current.height / 2,
+                               width: current.width, height: current.height)
+                message = "Centered"
+            case .minimize:
+                axSet(target.window, "AXMinimized", kCFBooleanTrue)
+                return ("Minimized", nil)
+            case .scroll(let direction):
+                _ = controller.scroll(nil, direction: direction, amount: 12, target)
+                return ("Scrolled \(direction)", nil)
+            case .stopAutopilot:
+                return ("No auto-pilot on this window", nil)
+            }
+
+            let landed = controller.setFrame(frame, target)
+            return (message, landed)
+        }.value
     }
 
     /// Visible area (minus menu bar and Dock) of the screen holding the window, in top-left coordinates.

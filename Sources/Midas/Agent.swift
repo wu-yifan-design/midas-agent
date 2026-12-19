@@ -290,7 +290,7 @@ final class Agent: @unchecked Sendable {
 
             if changed {
                 // Let the UI settle, then report what changed once for the whole batch.
-                usleep(350_000)
+                try await Task.sleep(nanoseconds: 350_000_000)
                 results.append(textBlock(ax.changes(target)))
                 if usedVision { results.append(contentsOf: await screenshotBlocks(target)) }
             }
@@ -602,11 +602,26 @@ final class Agent: @unchecked Sendable {
     private func post(_ request: URLRequest, api: ProviderAPI) async throws -> [String: Any] {
         apiCalls += 1
         var lastMessage = "request failed"
+        var retryDelay = 1.0
         for attempt in 0..<2 {
-            if attempt > 0 { try await Task.sleep(nanoseconds: 1_000_000_000) }
-            let (data, response) = try await URLSession.shared.data(for: request)
+            try Task.checkCancellation()
+            if attempt > 0 {
+                try await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
+            }
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                if attempt == 0, RetryPolicy.isRetryableError(error) {
+                    retryDelay = 1.0
+                    continue
+                }
+                throw error
+            }
             let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
             if status == 200 { return json }
             let detail = Agent.errorDetail(json, data)
             if let rejected = ModelListParser.rejectedKeyMessage(status: status, detail: detail, api: api) {
@@ -614,8 +629,8 @@ final class Agent: @unchecked Sendable {
             } else {
                 lastMessage = "HTTP \(status): " + detail
             }
-            let retryable = status == 429 || status >= 500
-            if !retryable { break }
+            if !RetryPolicy.isRetryableStatus(status) { break }
+            retryDelay = RetryPolicy.delay(retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
         }
         throw MidasError("Model API: \(lastMessage)")
     }

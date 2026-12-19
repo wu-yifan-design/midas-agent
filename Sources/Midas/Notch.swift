@@ -229,7 +229,7 @@ final class WindowNotch: NSObject {
         relayout(animated: true)
         hoverTimer?.invalidate()
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.checkHover() }
+            MainActor.assumeIsolated { self?.checkHover() }
         }
     }
 
@@ -634,7 +634,7 @@ final class NotchShapeView: NSView {
         guard gilded, animated else { return }
         washStarted = CACurrentMediaTime()
         washTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.stepWash() }
+            MainActor.assumeIsolated { self?.stepWash() }
         }
     }
 
