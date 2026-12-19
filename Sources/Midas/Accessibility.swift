@@ -84,8 +84,10 @@ enum WindowPicker {
                   bounds.width > 40, bounds.height > 40,
                   bounds.contains(point) else { continue }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
-            if let current, current.pid == pid, current.frame == bounds { return current }
             let windowID = CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+            if let current, current.pid == pid, current.windowID == windowID, current.frame == bounds {
+                return current
+            }
             return makeTarget(pid: pid, bounds: bounds, windowID: windowID)
         }
         return current

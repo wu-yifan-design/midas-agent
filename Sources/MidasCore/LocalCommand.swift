@@ -3,7 +3,7 @@ import Foundation
 /// Commands simple enough to run instantly on this Mac, without a model call.
 /// Matching is deliberately strict: every word must be either filler or part of the command,
 /// so "put the left column in bold" still goes to the model.
-enum LocalCommand {
+public enum LocalCommand: Equatable, Sendable {
     case left, right, top, bottom, fill, center, minimize
     case scroll(String)
     case stopAutopilot
@@ -14,7 +14,7 @@ enum LocalCommand {
         "screen", "display", "side", "half", "whole", "entire", "hand", "fill",
     ]
 
-    static func match(_ transcript: String) -> LocalCommand? {
+    public static func match(_ transcript: String) -> LocalCommand? {
         let cleaned = transcript.lowercased().map { character -> Character in
             (character.isLetter || character.isNumber) ? character : " "
         }

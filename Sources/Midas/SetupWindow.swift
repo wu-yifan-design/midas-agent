@@ -51,7 +51,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         testConnection()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refresh() }
+            MainActor.assumeIsolated { self?.refresh() }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.center()

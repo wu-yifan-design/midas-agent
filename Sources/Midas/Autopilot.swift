@@ -212,7 +212,7 @@ final class AutopilotManager {
     private func startTicker() {
         guard ticker == nil else { return }
         ticker = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.tick() }
+            MainActor.assumeIsolated { self?.tick() }
         }
     }
 
