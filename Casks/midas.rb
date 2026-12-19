@@ -1,6 +1,6 @@
 cask "midas" do
-  version "0.1.0"
-  sha256 "7618a7e57ce028fd3ab4af52cb5b29fd6ffd08f8b4b2056c3351e4f4a68c2260"
+  version "0.1.1"
+  sha256 "ec5e1917fb87774059212d821ab39364e44520c860a7af80f7ff1366c6b8dcf2"
 
   url "https://github.com/wu-yifan-design/midas-agent/releases/download/v#{version}/Midas-#{version}.dmg"
   name "Midas"

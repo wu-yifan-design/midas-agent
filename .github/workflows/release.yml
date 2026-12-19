@@ -9,7 +9,6 @@ name: Release
 
 on:
   push:
-    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -24,7 +23,6 @@ permissions:
 
 jobs:
   release:
-    if: github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' || github.event.before == '5138d5c9af313802036335c5f9a0eee87476ef82'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
