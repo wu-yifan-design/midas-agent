@@ -43,8 +43,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         if window == nil { build() }
         loadForm()
         NSApp.activate(ignoringOtherApps: true)
-        window?.center()
-        window?.makeKeyAndOrderFront(nil)
+        if let window {
+            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                let frame = window.frame
+                let x = visible.midX - frame.width / 2
+                let y = max(visible.minY, min(visible.maxY - frame.height, visible.midY - frame.height / 2))
+                window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
+            } else {
+                window.center()
+            }
+            window.makeKeyAndOrderFront(nil)
+        }
         guard focusModel else { return }
         let focusKey = keyField.stringValue.isEmpty && Config.environmentKey(for: selectedPreset().api) == nil
         let focus: NSView = focusKey ? keyField : modelField
@@ -54,7 +63,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     // MARK: Layout
 
     private func build() {
-        let height: CGFloat = 760
+        let height: CGFloat = 684
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -95,46 +104,46 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         let title = NSTextField(labelWithString: "Settings")
         title.font = Brand.serif(32, weight: .medium)
         title.textColor = Brand.marble
-        title.frame = NSRect(x: margin, y: 672, width: 280, height: 36)
+        title.frame = NSRect(x: margin, y: 622, width: 280, height: 36)
         content.addSubview(title)
 
         let subtitle = NSTextField(labelWithString: "Pick a provider, paste a key, then choose a model from its list.")
         subtitle.font = Brand.sans(12)
         subtitle.textColor = Brand.quiet
-        subtitle.frame = NSRect(x: margin, y: 648, width: width - 2 * margin, height: 18)
+        subtitle.frame = NSRect(x: margin, y: 600, width: width - 2 * margin, height: 18)
         content.addSubview(subtitle)
-        rule(at: 636)
+        rule(at: 590)
 
-        heading("On this Mac", y: 612)
+        heading("On this Mac", y: 566)
 
         hotKeyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         hotKeyPopup.addItems(withTitles: Config.hotKeyPresets.map(\.title))
-        hotKeyPopup.frame = NSRect(x: fieldX, y: 578, width: fieldWidth, height: 26)
-        label("Hotkey", y: 578)
+        hotKeyPopup.frame = NSRect(x: fieldX, y: 534, width: fieldWidth, height: 26)
+        label("Hotkey", y: 534)
         content.addSubview(hotKeyPopup)
 
-        languageField = NSTextField(frame: NSRect(x: fieldX, y: 546, width: fieldWidth, height: 24))
+        languageField = NSTextField(frame: NSRect(x: fieldX, y: 504, width: fieldWidth, height: 24))
         languageField.placeholderString = "System language, or e.g. en-US, zh-CN"
-        label("Speech", y: 546)
+        label("Speech", y: 504)
         content.addSubview(languageField)
 
-        excludedField = NSTextField(frame: NSRect(x: fieldX, y: 514, width: fieldWidth, height: 24))
+        excludedField = NSTextField(frame: NSRect(x: fieldX, y: 474, width: fieldWidth, height: 24))
         excludedField.placeholderString = "App names, separated by commas"
         excludedField.toolTip = "Midas will not read or control these apps. Password managers and terminals are listed by default."
-        label("Excluded", y: 514)
+        label("Excluded", y: 474)
         content.addSubview(excludedField)
 
         confirmBox = NSButton(checkboxWithTitle: "Ask before delete, send, pay, quit and similar",
                               target: nil, action: nil)
         confirmBox.font = Brand.sans(12)
-        confirmBox.frame = NSRect(x: fieldX, y: 484, width: fieldWidth, height: 22)
-        label("Risky actions", y: 484)
+        confirmBox.frame = NSRect(x: fieldX, y: 446, width: fieldWidth, height: 22)
+        label("Risky actions", y: 446)
         content.addSubview(confirmBox)
-        rule(at: 468)
+        rule(at: 434)
 
-        heading("Model", y: 444)
+        heading("Model", y: 410)
 
-        providerPopup = NSPopUpButton(frame: NSRect(x: fieldX, y: 410, width: fieldWidth, height: 26),
+        providerPopup = NSPopUpButton(frame: NSRect(x: fieldX, y: 378, width: fieldWidth, height: 26),
                                       pullsDown: false)
         for preset in Providers.presets {
             if preset.id == Providers.customID {
@@ -145,43 +154,43 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         }
         providerPopup.target = self
         providerPopup.action = #selector(providerChanged)
-        label("Provider", y: 410)
+        label("Provider", y: 378)
         content.addSubview(providerPopup)
 
         providerDetail = NSTextField(wrappingLabelWithString: "")
         providerDetail.font = Brand.sans(11)
         providerDetail.textColor = Brand.quiet
-        providerDetail.frame = NSRect(x: fieldX, y: 376, width: fieldWidth, height: 28)
+        providerDetail.frame = NSRect(x: fieldX, y: 348, width: fieldWidth, height: 26)
         content.addSubview(providerDetail)
 
-        urlField = NSTextField(frame: NSRect(x: fieldX, y: 344, width: fieldWidth, height: 24))
-        label("Base URL", y: 344)
+        urlField = NSTextField(frame: NSRect(x: fieldX, y: 320, width: fieldWidth, height: 24))
+        label("Base URL", y: 320)
         content.addSubview(urlField)
 
         let keyButtonWidth: CGFloat = 104
-        keyField = NSSecureTextField(frame: NSRect(x: fieldX, y: 312, width: fieldWidth - keyButtonWidth - 8, height: 24))
-        label("API key", y: 312)
+        keyField = NSSecureTextField(frame: NSRect(x: fieldX, y: 290, width: fieldWidth - keyButtonWidth - 8, height: 24))
+        label("API key", y: 290)
         content.addSubview(keyField)
         keyButton = NSButton(title: "Get a key…", target: self, action: #selector(openKeyPage))
-        keyButton.frame = NSRect(x: fieldX + fieldWidth - keyButtonWidth, y: 310, width: keyButtonWidth, height: 26)
+        keyButton.frame = NSRect(x: fieldX + fieldWidth - keyButtonWidth, y: 288, width: keyButtonWidth, height: 26)
         content.addSubview(keyButton)
 
-        modelField = NSTextField(frame: NSRect(x: fieldX, y: 280, width: fieldWidth, height: 24))
+        modelField = NSTextField(frame: NSRect(x: fieldX, y: 260, width: fieldWidth, height: 24))
         modelField.placeholderString = "Model id"
-        label("Model", y: 280)
+        label("Model", y: 260)
         content.addSubview(modelField)
 
-        searchField = NSSearchField(frame: NSRect(x: fieldX, y: 248, width: fieldWidth, height: 24))
+        searchField = NSSearchField(frame: NSRect(x: fieldX, y: 230, width: fieldWidth, height: 24))
         searchField.placeholderString = "Search models"
-        label("Find", y: 248)
+        label("Find", y: 230)
         content.addSubview(searchField)
         NotificationCenter.default.addObserver(self, selector: #selector(searchChanged),
                                                name: NSControl.textDidChangeNotification, object: searchField)
         NotificationCenter.default.addObserver(self, selector: #selector(searchChanged),
                                                name: NSControl.textDidChangeNotification, object: modelField)
 
-        let listHeight: CGFloat = 96
-        let scroll = NSScrollView(frame: NSRect(x: fieldX, y: 144, width: fieldWidth, height: listHeight))
+        let listHeight: CGFloat = 84
+        let scroll = NSScrollView(frame: NSRect(x: fieldX, y: 140, width: fieldWidth, height: listHeight))
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
@@ -213,10 +222,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         content.addSubview(emptyLabel)
 
         fetchButton = NSButton(title: "Fetch models", target: self, action: #selector(fetchModels))
-        fetchButton.frame = NSRect(x: fieldX, y: 108, width: 118, height: 28)
+        fetchButton.frame = NSRect(x: fieldX, y: 106, width: 118, height: 28)
         content.addSubview(fetchButton)
         testButton = NSButton(title: "Test", target: self, action: #selector(testConnection))
-        testButton.frame = NSRect(x: fieldX + 126, y: 108, width: 72, height: 28)
+        testButton.frame = NSRect(x: fieldX + 126, y: 106, width: 72, height: 28)
         content.addSubview(testButton)
 
         statusLabel = NSTextField(wrappingLabelWithString: "")
@@ -228,7 +237,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         statusLabel.cell?.isScrollable = false
         (statusLabel.cell as? NSTextFieldCell)?.truncatesLastVisibleLine = true
         statusLabel.preferredMaxLayoutWidth = fieldWidth
-        statusLabel.frame = NSRect(x: fieldX, y: 58, width: fieldWidth, height: 46)
+        statusLabel.frame = NSRect(x: fieldX, y: 64, width: fieldWidth, height: 38)
         content.addSubview(statusLabel)
 
         noteLabel = NSTextField(wrappingLabelWithString: "")
@@ -238,7 +247,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         noteLabel.maximumNumberOfLines = 1
         (noteLabel.cell as? NSTextFieldCell)?.truncatesLastVisibleLine = true
         noteLabel.preferredMaxLayoutWidth = width - 2 * margin
-        noteLabel.frame = NSRect(x: margin, y: 42, width: width - 2 * margin, height: 16)
+        noteLabel.frame = NSRect(x: margin, y: 46, width: width - 2 * margin, height: 16)
         content.addSubview(noteLabel)
 
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
