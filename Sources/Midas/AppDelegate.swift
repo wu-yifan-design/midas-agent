@@ -304,16 +304,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Simple window commands run right here, with no model call.
         if let local = LocalCommand.match(command) {
             overlay.flash()
+            if case .stopAutopilot = local {
+                let message = stopAutopilot(on: target) ? "Auto-pilot stopped" : "No auto-pilot on this window"
+                log(command: command, app: target.appName, outcome: "ok", message: message,
+                    started: started, steps: [], local: true)
+                return finish(message, ok: true)
+            }
+            armEscape()
             run = Task { @MainActor [weak self] in
                 guard let self else { return }
-                let (message, landed) = await self.perform(local, on: target)
-                if let landed {
-                    self.overlay.show(axFrame: landed)
-                    self.notch.place(over: landed)
+                do {
+                    try await self.waitForAutopilotTurn()
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    let (message, landed) = try await self.perform(local, on: target)
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    if let landed {
+                        self.overlay.show(axFrame: landed)
+                        self.notch.place(over: landed)
+                    }
+                    self.log(command: command, app: target.appName, outcome: "ok", message: message,
+                             started: started, steps: [], local: true)
+                    self.finish(message, ok: true)
+                } catch {
+                    let stopped = Task.isCancelled || error is CancellationError
+                    let message = stopped ? "Stopped" : error.localizedDescription
+                    self.log(command: command, app: target.appName, outcome: stopped ? "stopped" : "error",
+                             message: message, started: started, steps: [], local: true)
+                    self.finish(message, ok: false)
                 }
-                self.log(command: command, app: target.appName, outcome: "ok", message: message,
-                         started: started, steps: [], local: true)
-                self.finish(message, ok: true)
             }
             return
         }
@@ -390,12 +408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var message: String
             do {
                 // Never act at the same moment as an auto-pilot.
-                while self?.autopilots.isActing == true {
-                    // If that auto-pilot is waiting on a question, answer "no" for it:
-                    // the command the user is giving right now comes first.
-                    self?.dismissAutopilotPrompt()
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                }
+                try await self?.waitForAutopilotTurn()
                 message = try await runner.run(command: command, target: target, screen: screen,
                                                continuing: isFollowUp, hooks: hooks)
             } catch {
@@ -779,14 +792,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Local commands
 
-    private func perform(_ command: LocalCommand, on target: Target) async -> (message: String, landed: CGRect?) {
-        let area = usableScreenArea(around: target.frame)
-        if case .stopAutopilot = command {
-            let stopped = stopAutopilot(on: target)
-            return (stopped ? "Auto-pilot stopped" : "No auto-pilot on this window", nil)
+    private func waitForAutopilotTurn() async throws {
+        while autopilots.isActing {
+            // If that auto-pilot is waiting on a question, answer "no" for it:
+            // the command the user is giving right now comes first.
+            dismissAutopilotPrompt()
+            try await Task.sleep(nanoseconds: 100_000_000)
         }
+    }
+
+    private func perform(_ command: LocalCommand, on target: Target) async throws -> (message: String, landed: CGRect?) {
+        let area = usableScreenArea(around: target.frame)
         let controller = ax
-        return await Task.detached(priority: .userInitiated) {
+        let work = Task.detached(priority: .userInitiated) { () throws -> (String, CGRect?) in
+            try Task.checkCancellation()
             let current = axFrame(target.window) ?? target.frame
             let frame: CGRect
             let message: String
@@ -821,9 +840,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return ("No auto-pilot on this window", nil)
             }
 
+            try Task.checkCancellation()
             let landed = controller.setFrame(frame, target)
             return (message, landed)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     /// Visible area (minus menu bar and Dock) of the screen holding the window, in top-left coordinates.

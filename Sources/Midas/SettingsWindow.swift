@@ -47,7 +47,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
                 let frame = window.frame
                 let x = visible.midX - frame.width / 2
-                let y = max(visible.minY, min(visible.maxY - frame.height, visible.midY - frame.height / 2))
+                // Keep the title bar below the menu bar even if a display is shorter than the window.
+                let y = min(visible.maxY - frame.height, max(visible.minY, visible.midY - frame.height / 2))
                 window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
             } else {
                 window.center()

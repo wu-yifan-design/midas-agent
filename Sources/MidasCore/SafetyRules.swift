@@ -207,12 +207,16 @@ public enum SpokenChoice {
         "不要", "不行", "不同意", "不允许", "不确认", "拒绝", "取消", "跳过", "算了", "停止", "别", "不",
     ]
     private static let alwaysWords: Set<String> = ["always"]
-    private static let alwaysCJK = ["总是", "始终", "一直"]
+    private static let alwaysCJKExact: Set<String> = [
+        "总是", "总是允许", "始终", "始终允许", "一直", "一直允许",
+    ]
     private static let yesWords: Set<String> = [
         "yes", "yeah", "yep", "sure", "ok", "okay", "allow", "confirm", "proceed", "do", "go",
     ]
-    private static let yesCJK = [
-        "好的", "可以", "允许", "同意", "确认", "继续", "好", "是", "行",
+    /// Matched only as the entire trimmed utterance so common words like "但是", "还是",
+    /// "是吗", or "我是说等一下" can never accidentally approve a risky action.
+    private static let yesCJKExact: Set<String> = [
+        "好的", "是的", "可以", "允许", "允许一次", "同意", "确认", "继续", "好", "是", "行",
     ]
 
     public static func match(
@@ -232,10 +236,10 @@ public enum SpokenChoice {
             if !words.isDisjoint(with: noWords) || noCJK.contains(where: { trimmed.contains($0) }) {
                 return buttonCount - 1
             }
-            if !words.isDisjoint(with: alwaysWords) || alwaysCJK.contains(where: { trimmed.contains($0) }) {
+            if !words.isDisjoint(with: alwaysWords) || alwaysCJKExact.contains(trimmed) {
                 return buttonCount == 3 ? 1 : 0
             }
-            if !words.isDisjoint(with: yesWords) || yesCJK.contains(where: { trimmed.contains($0) }) {
+            if !words.isDisjoint(with: yesWords) || yesCJKExact.contains(trimmed) {
                 return 0
             }
             return nil
@@ -253,17 +257,15 @@ public enum SpokenChoice {
             for (index, names) in ordinals.enumerated() where index < options.count {
                 if !words.isDisjoint(with: names) { return index }
             }
-            let cjkOrdinals: [[String]] = [
-                ["第一个", "第一", "一"],
-                ["第二个", "第二", "二"],
-                ["第三个", "第三", "三"],
-                ["第四个", "第四", "四"],
-                ["第五个", "第五", "五"],
+            let cjkOrdinals: [Set<String>] = [
+                ["一", "第一", "第一个", "选一", "选第一", "选第一个"],
+                ["二", "第二", "第二个", "选二", "选第二", "选第二个"],
+                ["三", "第三", "第三个", "选三", "选第三", "选第三个"],
+                ["四", "第四", "第四个", "选四", "选第四", "选第四个"],
+                ["五", "第五", "第五个", "选五", "选第五", "选第五个"],
             ]
-            if trimmed.count <= 6 {
-                for (index, names) in cjkOrdinals.enumerated() where index < options.count {
-                    if names.contains(where: { trimmed.contains($0) }) { return index }
-                }
+            for (index, names) in cjkOrdinals.enumerated() where index < options.count {
+                if names.contains(trimmed) { return index }
             }
         }
         return nil

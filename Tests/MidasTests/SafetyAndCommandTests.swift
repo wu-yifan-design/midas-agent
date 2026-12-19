@@ -151,6 +151,11 @@ final class SafetyAndCommandTests: XCTestCase {
         // Two-button permission (e.g. money): "always" only maps to index 0 (Allow once).
         XCTAssertEqual(SpokenChoice.match(text: "always", isPermission: true, buttonCount: 2, options: []), 0)
         XCTAssertEqual(SpokenChoice.match(text: "好的", isPermission: true, buttonCount: 3, options: []), 0)
+        // Ordinary Chinese phrases containing 是/好/行 must never accidentally approve.
+        XCTAssertNil(SpokenChoice.match(text: "但是", isPermission: true, buttonCount: 3, options: []))
+        XCTAssertNil(SpokenChoice.match(text: "还是", isPermission: true, buttonCount: 3, options: []))
+        XCTAssertNil(SpokenChoice.match(text: "是吗", isPermission: true, buttonCount: 3, options: []))
+        XCTAssertNil(SpokenChoice.match(text: "我是说等一下", isPermission: true, buttonCount: 3, options: []))
 
         // Questions with choices.
         let options = ["Save to Desktop", "Save to Downloads", "Cancel"]
@@ -158,6 +163,10 @@ final class SafetyAndCommandTests: XCTestCase {
         XCTAssertEqual(SpokenChoice.match(text: "第三个", isPermission: false, buttonCount: 3, options: options), 2)
         XCTAssertEqual(SpokenChoice.match(text: "Save to Desktop", isPermission: false, buttonCount: 3, options: options), 0)
         XCTAssertNil(SpokenChoice.match(text: "put it in Documents instead", isPermission: false, buttonCount: 3, options: options))
+        // Ordinary Chinese phrases containing numerals must remain free-form answers.
+        XCTAssertNil(SpokenChoice.match(text: "一下", isPermission: false, buttonCount: 3, options: options))
+        XCTAssertNil(SpokenChoice.match(text: "一起", isPermission: false, buttonCount: 3, options: options))
+        XCTAssertNil(SpokenChoice.match(text: "不要第一个", isPermission: false, buttonCount: 3, options: options))
     }
 
     func testLocalCommandMatching() {
