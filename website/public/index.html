@@ -6,7 +6,7 @@
     <title>Midas — the window agent for macOS</title>
     <meta
       name="description"
-      content="Midas is your macOS window agent. Point at any window, hold a hotkey and say what you want. It carries it out, and auto-pilots the long sessions."
+      content="Midas is a macOS window agent. Point at any window, hold a hotkey, and say what you want. It uses Anthropic, OpenAI, Google Gemini, OpenRouter, or a custom endpoint."
     />
     <meta name="theme-color" content="#070707" />
     <!-- In a tab, the spark alone, as in the app's menu bar: the app icon's hand is lost at
@@ -68,9 +68,9 @@
             <div class="reveal__body">
               <h2 class="display">You point at a window, and it’s done.</h2>
               <div class="cta">
-                <a class="btn" href="https://github.com/wu-yifan-design/midas-agent">
+                <a class="btn" href="https://github.com/wu-yifan-design/midas-agent/releases/latest">
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2M4.4 6.6 8 10.2l3.6-3.6M2.5 13.5h11" /></svg>
-                  Get Midas on GitHub
+                  Download for macOS
                 </a>
                 <a class="link" href="#how">See how to use it</a>
               </div>
@@ -90,6 +90,8 @@
             <p class="guide__lede">
               Midas is your macOS window agent. It does the clicking and typing in whatever
               window you point at, and stays on auto-pilot through the long sessions.
+              The model is the provider you connect: Anthropic, OpenAI, Gemini, OpenRouter,
+              or another endpoint you already have a key for.
             </p>
             <ol class="steps" id="steps">
               <li>
@@ -189,17 +191,20 @@
           <p class="label"><span>:</span> Download <span>:</span></p>
           <h2 class="display">Give every window the golden touch.</h2>
           <div class="cta">
-            <a class="btn" href="https://github.com/wu-yifan-design/midas-agent">
+            <a class="btn" href="https://github.com/wu-yifan-design/midas-agent/releases/latest">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2M4.4 6.6 8 10.2l3.6-3.6M2.5 13.5h11" /></svg>
-              Get Midas on GitHub
+              Download for macOS
             </a>
+            <a class="link" href="https://github.com/wu-yifan-design/midas-agent">Source on GitHub</a>
           </div>
           <p class="meta">Version 0.1 <span>:</span> macOS 14 or later <span>:</span> Open source, MIT</p>
           <ul class="notes">
-            <li>Midas is built from source: clone the repository and run <code>./build.sh</code>. It needs macOS 14 or later and Xcode or the command-line tools.</li>
-            <li>The first launch opens Setup: one sheet for Accessibility, Microphone and Speech Recognition. Its Model row is where you pick a provider, paste a key and choose a model.</li>
+            <li>Download the disk image from <a href="https://github.com/wu-yifan-design/midas-agent/releases/latest">GitHub Releases</a>, open it, and drag Midas to Applications. It needs macOS 14 or later.</li>
+            <li>Releases are ad-hoc signed until a Developer ID notarization is added. If Gatekeeper says the app cannot be opened, right-click Midas and choose Open, or run <code>xattr -cr /Applications/Midas.app</code>.</li>
+            <li>To build it yourself, clone the repository and run <code>./build.sh</code>. That needs Xcode or the command-line tools.</li>
+            <li>The first launch opens Setup for Accessibility, the microphone and speech recognition. On the Model row, pick Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Kimi, Zhipu GLM, MiniMax, or a custom endpoint, paste a key, and choose a model.</li>
             <li>Delete, send, pay and the like ask first. Password fields are never read or filled.</li>
-            <li>With each command, the visible text of the window you point at goes to the model provider you chose, with a screenshot when the window exposes no controls.</li>
+            <li>With each command, the visible text of the window you point at goes to the provider you chose, with a screenshot when the window exposes no controls.</li>
           </ul>
         </div>
       </section>

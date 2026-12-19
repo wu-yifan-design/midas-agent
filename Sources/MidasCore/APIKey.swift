@@ -87,6 +87,16 @@ public enum ProviderKeyStore {
         "No API key yet. Set one up in Settings, or set \(environmentNames(for: api).joined(separator: " or "))."
     }
 
+    /// The line under Settings. Names this provider's variable until one of `activeOverrides`
+    /// is already in the environment, so a first launch does not read as Anthropic-only.
+    public static func settingsFootnote(for api: ProviderAPI, activeOverrides: [String]) -> String {
+        if activeOverrides.isEmpty {
+            let names = environmentNames(for: api).joined(separator: " or ")
+            return "\(names) overrides the Keychain key for this provider."
+        }
+        return "Overridden by " + activeOverrides.joined(separator: ", ") + "."
+    }
+
     /// The key to send. A non-empty variable for this provider wins. Otherwise the provider's own
     /// item, or the legacy item when this provider is the one it was saved for. A legacy hit is
     /// copied into the provider's account through `write`.

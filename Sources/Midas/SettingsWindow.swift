@@ -119,6 +119,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         content.addSubview(languageField)
 
         excludedField = NSTextField(frame: NSRect(x: fieldX, y: 514, width: fieldWidth, height: 24))
+        excludedField.placeholderString = "App names, separated by commas"
+        excludedField.toolTip = "Midas will not read or control these apps. Password managers and terminals are listed by default."
         label("Excluded", y: 514)
         content.addSubview(excludedField)
 
@@ -232,8 +234,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         noteLabel = NSTextField(wrappingLabelWithString: "")
         noteLabel.font = Brand.sans(11)
         noteLabel.textColor = Brand.quiet
-        noteLabel.lineBreakMode = .byWordWrapping
-        noteLabel.maximumNumberOfLines = 2
+        noteLabel.lineBreakMode = .byTruncatingTail
+        noteLabel.maximumNumberOfLines = 1
+        (noteLabel.cell as? NSTextFieldCell)?.truncatesLastVisibleLine = true
         noteLabel.preferredMaxLayoutWidth = width - 2 * margin
         noteLabel.frame = NSRect(x: margin, y: 42, width: width - 2 * margin, height: 16)
         content.addSubview(noteLabel)
@@ -320,10 +323,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         if let name = Config.environmentKeyName(for: selectedPreset().api) { active.append(name) }
         if Config.baseURLOverridden { active.append("MIDAS_BASE_URL") }
         if Config.modelOverridden { active.append("MIDAS_MODEL") }
-        if active.isEmpty {
-            return "Each provider's key stays in the Keychain. Environment variables override Settings."
-        }
-        return "Overridden by " + active.joined(separator: ", ") + "."
+        return ProviderKeyStore.settingsFootnote(for: selectedPreset().api, activeOverrides: active)
     }
 
     private func keyPlaceholder(for preset: ProviderPreset) -> String {

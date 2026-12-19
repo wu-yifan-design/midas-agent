@@ -1192,6 +1192,15 @@ kbd {
   }
 }
 
+.notes a {
+  color: var(--gold-light);
+  text-decoration: none;
+  border-bottom: 1px solid var(--rule);
+}
+.notes a:hover {
+  color: var(--gold-shine);
+  border-bottom-color: var(--gold);
+}
 .notes code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.9em;

@@ -3,35 +3,65 @@
 Hold a hotkey, point at any window, say what you want. The window gets a gold frame, its controls
 become a toolset for the model, and the command is carried out.
 
-## Build and run
+## Install
 
-Needs macOS 14+ and Xcode (or the Xcode command-line tools).
+Needs macOS 14 or later.
+
+### Download
+
+The latest disk image is on
+[GitHub Releases](https://github.com/wu-yifan-design/midas-agent/releases/latest).
+Open it and drag Midas to Applications.
+
+Release builds are ad-hoc signed until the app is notarized with an Apple Developer ID. If
+Gatekeeper says the app cannot be opened, right-click `Midas.app` and choose **Open**, or run:
+
+```bash
+xattr -cr /Applications/Midas.app
+```
+
+The Setup window opens on first launch. It shows each permission with a live status and a button to
+grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
+hand icon in the menu bar → **Setup…**. The Model row's **Set up…** opens **Settings…**.
+
+### Build from source
+
+Needs Xcode, or the Xcode command-line tools.
 
 ```bash
 ./build.sh
 open build/Midas.app
+```
+
+`./build.sh` also writes `build/Midas-0.1.0.dmg`, a disk image with the app and an Applications
+shortcut. On a Mac it signs with a self-signed "Midas Local Signing" certificate, created on first
+run, so permission grants survive rebuilds. `CI=true` (set by GitHub Actions) or `MIDAS_ADHOC=1`
+signs ad-hoc instead: no login keychain and no `tccutil reset`. `MIDAS_SKIP_TCC_RESET=1` keeps the
+local certificate but skips that reset. `MIDAS_SIGN_ID` selects a Developer ID identity already in
+the keychain, with the hardened runtime, ready to notarize.
+
+```bash
 swift test
 ```
 
 `swift test` checks the provider list, pasted keys, per-provider key lookup, model ids, and the
-OpenAI and Gemini translation. It does not launch the app.
+OpenAI and Gemini translation. It does not launch the app. GitHub Actions runs `swift test` and
+`./build.sh` on macOS for every push to `main` and every pull request.
 
-The script also writes `build/Midas-0.1.0.dmg`, a disk image with the app and an Applications
-shortcut, for handing to someone else.
+## Model providers
 
-The Setup window opens on first launch. It shows each permission with a live status and a button to
-grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
-hand icon in the menu bar → **Setup…**.
+Pick one in **Settings…**, paste a key, and fetch that provider's model list. Each provider's key
+is stored on its own in the Keychain. A set environment variable wins over that provider's saved
+key only, and one provider's variable is not sent to another. Anthropic is the default. The default
+model is `claude-haiku-5-5`. `MIDAS_BASE_URL` and `MIDAS_MODEL` override the saved address and model.
 
-Midas talks to Anthropic, OpenAI, and Google Gemini directly. In **Settings…** (also **Set up…**
-on Setup's Model row): pick a provider, paste a key, fetch the models that provider offers, and
-choose one from the list. Each provider's key is stored on its own in the Keychain. Anthropic is
-the default, and the default model is `claude-haiku-5-5`. Each provider reads its own environment
-key: `OPENAI_API_KEY` for OpenAI, `GEMINI_API_KEY` for Gemini (`GOOGLE_API_KEY` when that is
-empty), and `ANTHROPIC_API_KEY` for Anthropic, OpenRouter, DeepSeek, Kimi, Zhipu, MiniMax, and
-Custom. A set variable wins over that provider's Keychain item only. OpenRouter, DeepSeek, Kimi,
-Zhipu, MiniMax, and a Custom endpoint stay on the Anthropic Messages API, including a LiteLLM
-proxy. `MIDAS_BASE_URL` sets the address from the environment.
+| Provider | How Midas calls it | Environment key |
+| --- | --- | --- |
+| Anthropic | Messages API | `ANTHROPIC_API_KEY` |
+| OpenAI | Chat Completions | `OPENAI_API_KEY` |
+| Google Gemini | `generateContent` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` |
+| OpenRouter, DeepSeek, Kimi, Kimi (China), Zhipu GLM, MiniMax | Anthropic Messages, at that provider's address | `ANTHROPIC_API_KEY` |
+| Custom endpoint | Anthropic Messages, including a LiteLLM proxy | `ANTHROPIC_API_KEY` |
 
 ## Use
 
@@ -84,7 +114,7 @@ finishes, and on older systems, the classic recognizer is used. Setup shows whic
 Midas also tells the recognizer which words are on screen (button, menu and app names).
 To force the classic engine: `defaults write com.midas.prototype classicSpeech -bool YES`.
 
-## What 0.1 adds over the prototype
+## What 0.1 includes
 
 - **Enforced safety.** Code, not the model, decides when to ask. Clicking or choosing anything
   labelled delete, send, pay, quit and similar, destructive shortcuts, and Return in messaging apps
@@ -185,11 +215,12 @@ Accessibility with a device-management privacy profile.
 
 ## Known limits
 
-- **Permissions are tied to the signature.** `build.sh` signs with a self-signed "Midas Local
-  Signing" certificate that it creates in your login keychain on first run, so grants survive
-  rebuilds on this Mac. The first build with it clears the old grants; grant them once more in
-  Setup. The first signing asks for your login password: choose Always Allow. A build made on
-  another Mac, or with a different certificate, counts as a different app.
+- **Permissions are tied to the signature.** `build.sh` on your Mac signs with a self-signed
+  "Midas Local Signing" certificate that it creates in your login keychain on first run, so grants
+  survive rebuilds on this Mac. The first build with it clears the old grants; grant them once more
+  in Setup. The first signing asks for your login password: choose Always Allow. A disk image from
+  GitHub Releases is ad-hoc signed, so replacing it, or building on another Mac, counts as a
+  different app and macOS asks for the permissions again.
 - **Confirmation has blind spots.** It keys off labels and known shortcuts. A coordinate click on an
   unlabelled canvas button, or Return in a web-based chat inside a browser, is not caught.
 - **Auto-pilot needs readable controls.** It notices change through the window's accessibility
@@ -202,7 +233,8 @@ Accessibility with a device-management privacy profile.
   permanently. The first syllable can be clipped if you speak the instant you press.
 - **Web text fields** sometimes ignore `set_value`; the model is told to click and type instead.
 - **Privacy:** the pointed window's visible text, and a screenshot when the fallback is used, are
-  sent to the model provider chosen in Settings with each command (Anthropic, unless you pick another).
+  sent to the model provider chosen in Settings with each command. Anthropic is the default until
+  you pick another.
 
 ## Website
 
@@ -211,9 +243,11 @@ See `website/README.md`.
 
 ## Contributing and licence
 
-Issues and pull requests are welcome. There are no unit tests; a clean `./build.sh` plus the rows of
-`eval/commands.md` that your change touches is the bar. See `CLAUDE.md` for how the code is laid out
-and the safety rules that must keep holding.
+Issues and pull requests are welcome. `swift test` is the check that does not need the app, and CI
+runs it together with `./build.sh` on a Mac. A change that touches behaviour still needs the rows of
+`eval/commands.md` that it affects, run on a Mac. See `CONTRIBUTING.md`, and `CLAUDE.md` for how the
+code is laid out and the safety rules that must keep holding. To report a vulnerability, see
+`SECURITY.md`.
 
 Midas is released under the MIT licence (`LICENSE`). The bundled fonts, Cormorant Upright and Inter,
 are under the SIL Open Font License (texts in `Resources/Brand/Fonts`).
