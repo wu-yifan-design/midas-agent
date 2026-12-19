@@ -25,3 +25,45 @@ public enum EndpointURL {
         return base.isEmpty ? fallback : base
     }
 }
+
+/// Retry heuristics for transient model API errors.
+public enum RetryPolicy {
+    public static func isRetryableStatus(_ status: Int) -> Bool {
+        status == 429 || status >= 500
+    }
+
+    public static func isRetryableError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Computes retry delay in seconds from an HTTP `Retry-After` header (seconds or HTTP-date),
+    /// clamped to `[0.2, maxSeconds]`.
+    public static func delay(
+        retryAfterHeader: String?,
+        now: Date = Date(),
+        defaultSeconds: Double = 1.0,
+        maxSeconds: Double = 10.0
+    ) -> Double {
+        guard let raw = retryAfterHeader?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return min(maxSeconds, max(0.2, defaultSeconds))
+        }
+        if let seconds = Double(raw), seconds.isFinite {
+            return min(maxSeconds, max(0.2, seconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: raw) {
+            let delta = date.timeIntervalSince(now)
+            return min(maxSeconds, max(0.2, delta))
+        }
+        return min(maxSeconds, max(0.2, defaultSeconds))
+    }
+}
