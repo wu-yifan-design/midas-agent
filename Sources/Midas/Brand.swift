@@ -82,16 +82,19 @@ enum Brand {
     }
 
     /// The spark for the menu bar: a template image, so macOS colours it for light and dark bars.
-    static func menuBarSpark() -> NSImage {
+    static func menuBarSpark(unread: Bool = false) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             context.addPath(spark(in: rect.insetBy(dx: 1.5, dy: 1.5)))
             context.setFillColor(NSColor.black.cgColor)
             context.fillPath()
+            if unread {
+                context.fillEllipse(in: CGRect(x: 13, y: 13, width: 4.5, height: 4.5))
+            }
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Midas"
+        image.accessibilityDescription = unread ? "Midas, new auto-pilot result" : "Midas"
         return image
     }
 

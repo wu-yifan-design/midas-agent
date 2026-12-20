@@ -18,7 +18,9 @@ Point at a window. Say what you want. Midas clicks and types for you.</p>
 **Hold `⌃⌥Space`** and point at a window. When the gold frame appears, speak and release to run.<br>
 **Type instead** with `⌃⌥T`. **Stop** with `Esc`.
 
-Midas asks before sending or deleting. For recurring tasks, approve **Auto-pilot** to watch the selected window for up to 30 minutes.
+Midas asks before sending or deleting by default. **Auto-pilot** can watch a window for up to 30 minutes.
+
+**[Watch only](docs/reference.md#use)** (0.2 source build) monitors a window without taking focus. A dot on the menu bar means a result is ready in **Recent**.
 
 ## Install
 

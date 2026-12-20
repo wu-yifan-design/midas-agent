@@ -84,22 +84,33 @@ remembers up to six windows; a conversation that grows past 30 messages starts o
 edge, showing what Midas is doing, with a stop button. Clicking it, or pressing `Esc`, ends the
 command at once.
 
-**Auto-pilot.** Ask for something sustained ("keep accepting these as they come in", "watch this
-build and tell me when it fails", "whenever a new row appears, mark it read") and Midas offers to
-start an auto-pilot on that window. If you agree:
+**Auto-pilot in 0.2.** Ask for a sustained task on a window. Check the goal and the button
+on the confirmation card. Choose **Not now** to decline, or approve the proposed mode.
+
+- **Watch only** suits “Watch this build and tell me why it fails.” Midas can inspect the window,
+  read text and request screenshots. It cannot click, type, switch apps or ask follow-up questions
+  during the watch. You can give another command while it checks.
+- **Watch & act** suits “Mark new messages as read.” Midas can operate the window.
+  Keyboard and mouse actions may briefly switch apps. Risky actions still use the usual
+  confirmation settings. Answer a background prompt by clicking.
+
+When a watch finishes or needs attention, a dot appears on the menu-bar spark.
+Open the menu to clear the dot and read the result in **Recent**. Hover over the entry for
+the goal and more detail. Stopping a watch yourself leaves the dot off.
+
+During a session:
 
 - The window gets a gold edge whose glow fades into the window as a fine dither and pulses slowly,
   and an **Auto-pilot** notch. The pulse deepens and speeds up while it acts. Rest the pointer on the notch to see the task and how long
   it has run. Its stop button ends it; so does saying "stop auto-pilot" to that
   window.
-- It looks at the window every few seconds and only calls the model when something has changed.
-  While nothing needs doing it checks less often.
-- Clicks and menu commands happen in the background. When it has to type, it switches to its window
-  for a moment and switches back to the app you were in.
-- Risky actions still ask first, with a card you answer by clicking.
-- It stops itself after 30 minutes or 40 model calls, whichever comes first, when the goal is met,
+- It checks once after approval, then watches for changes in the accessibility outline.
+  It spaces checks out when there is nothing to do. A failed read can be retried.
+  A check interrupted after an action is never automatically replayed.
+  Changes drawn only on a canvas may be missed. If the outline stays unreadable, the watch stops.
+- It stops itself after 30 minutes or 40 model requests (including retries), whichever comes first, when the goal is met,
   or when its window closes. Up to three windows can be on auto-pilot at once.
-- A command you give yourself always comes first: the auto-pilot waits its turn.
+- Only one task can operate the Mac at a time.
 
 **Voice.** On macOS 26 and later Midas uses Apple's newer on-device speech engine when this Mac
 supports it, and otherwise Apple's on-device dictation engine. Both keep audio on the Mac. The
@@ -108,7 +119,7 @@ recognizer is used. Setup shows which one is active.
 Midas also tells the recognizer which words are on screen (button, menu and app names).
 To force the classic engine: `defaults write com.midas.prototype classicSpeech -bool YES`.
 
-## What 0.1 includes
+## Other features
 
 - **Enforced safety.** Code, not the model, decides when to ask. Clicking or choosing anything
   labelled delete, send, pay, quit and similar, destructive shortcuts, and Return in messaging apps

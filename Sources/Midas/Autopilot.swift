@@ -12,6 +12,7 @@ final class AutopilotManager {
         let id: Int
         let target: Target
         let goal: String
+        let mode: AutopilotMode
         let agent: Agent
         let notch: WindowNotch
         let glow: AutopilotFrame
@@ -22,7 +23,7 @@ final class AutopilotManager {
 
     private(set) var sessions: [Session] = []
     private var nextID = 1
-    private var actingIDs: Set<Int> = []
+    private var actingID: Int?
     private var ticker: Timer?
     private var ticks = 0
     /// Where each session's window was last seen, so the notch and frame move only when it does.
@@ -36,6 +37,7 @@ final class AutopilotManager {
     var screenDescription: (CGRect) -> String = { _ in "" }
     /// Sessions were added or removed.
     var onChange: () -> Void = {}
+    var dismissPrompt: () -> Void = {}
     /// An auto-pilot ended: goal, app name, result, start time, actions taken.
     var onFinished: (String, String, String, Date, [[String: Any]]) -> Void = { _, _, _, _, _ in }
 
@@ -46,8 +48,8 @@ final class AutopilotManager {
     /// How many of each session's actions have been reported through `onChecked`.
     private var reported: [Int: Int] = [:]
 
-    /// True while any auto-pilot is talking to the model or acting. Foreground commands wait for it.
-    var isActing: Bool { !actingIDs.isEmpty }
+    /// Only a session that can drive the Mac needs the exclusive turn.
+    var isActing: Bool { actingID != nil }
 
     func start(_ request: AutopilotRequest, agent: Agent, target: Target) {
         stop(window: target.window, reason: "Replaced by a new auto-pilot")
@@ -76,10 +78,8 @@ final class AutopilotManager {
             ask: { [weak self] question, options in
                 await self?.requestAnswer(question, options, target)
             },
-            offerAutopilot: { _ in false },
-            stopAutopilot: { [weak self] in
-                await self?.endFromModel(id) ?? false
-            }
+            offerAutopilot: { _, _ in false },
+            stopAutopilot: { false }
         )
         let control = WatchControl(
             begin: { [weak self] in
@@ -91,15 +91,15 @@ final class AutopilotManager {
         )
 
         let goal = request.goal
-        let interval = request.interval
         let screen = screenDescription(frame)
         let task = Task { @MainActor [weak self] in
-            let result = await agent.watch(target: target, goal: goal, interval: interval, screen: screen,
+            let result = await agent.watch(target: target, request: request, screen: screen,
                                            hooks: hooks, control: control)
             self?.end(id, result)
         }
 
-        let session = Session(id: id, target: target, goal: goal, agent: agent, notch: notch, glow: glow,
+        let session = Session(id: id, target: target, goal: goal, mode: request.mode,
+                              agent: agent, notch: notch, glow: glow,
                               started: Date(), task: task, status: "Watching")
         sessions.append(session)
         placed[id] = frame
@@ -108,7 +108,8 @@ final class AutopilotManager {
         // The frame goes just above the window and the notch just above the frame. Both stacked
         // on the window itself would leave the notch underneath, since each lands directly on it.
         glow.show(over: frame, above: target.windowID)
-        notch.show(.watching, title: "Auto-pilot", status: session.status, context: goal,
+        notch.show(.watching, title: request.mode == .watch ? "Read only" : "Auto-pilot",
+                   status: session.status, context: goal,
                    caption: caption(for: session), over: frame, floating: false, above: glow.windowNumber,
                    canStop: true, emphasized: true)
         startTicker()
@@ -132,10 +133,12 @@ final class AutopilotManager {
     private func end(_ id: Int, _ result: String) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: index)
-        actingIDs.remove(id)
         placed[id] = nil
         reported[id] = nil
         session.task.cancel()
+        // A different watch may finish while the acting pilot is waiting for consent.
+        // Keep the exclusive turn until its task unwinds and gives focus back.
+        if actingID == id { dismissPrompt() }
         session.glow.finish()
         session.notch.finish(result, mode: result.hasPrefix("Done") ? .done : .waiting)
         onFinished(session.goal, session.target.appName, result, session.started, session.agent.steps)
@@ -146,23 +149,21 @@ final class AutopilotManager {
         onChange()
     }
 
-    private func endFromModel(_ id: Int) -> Bool {
-        guard sessions.contains(where: { $0.id == id }) else { return false }
-        end(id, "Stopped")
-        return true
-    }
-
     /// Checks that nothing else is driving the Mac and claims the turn, in one step on the main actor.
     private func beginActing(_ id: Int) -> Bool {
-        guard isIdle(), actingIDs.isEmpty, sessions.contains(where: { $0.id == id }) else { return false }
-        actingIDs.insert(id)
+        guard let session = sessions.first(where: { $0.id == id }) else { return false }
+        if session.mode == .watch { return true }
+        guard isIdle(), actingID == nil else { return false }
+        actingID = id
         showActing(id, true)
         return true
     }
 
     private func endActing(_ id: Int) {
-        actingIDs.remove(id)
-        showActing(id, false)
+        if actingID == id {
+            actingID = nil
+            showActing(id, false)
+        }
         guard let session = sessions.first(where: { $0.id == id }) else { return }
         let steps = session.agent.steps
         let seen = reported[id] ?? 0
@@ -220,6 +221,11 @@ final class AutopilotManager {
         ticks += 1
         let slow = ticks % 20 == 0
         for session in sessions {
+            // Also stop a request or a prompt still in flight when the deadline arrives.
+            if slow, Date().timeIntervalSince(session.started) >= Config.autopilotMaxSeconds {
+                end(session.id, "Stopped: reached the \(Int(Config.autopilotMaxSeconds / 60)) minute limit")
+                continue
+            }
             guard let place = WindowPicker.place(of: session.target.windowID), place.onScreen else {
                 session.notch.setVisible(false)
                 session.glow.setVisible(false)

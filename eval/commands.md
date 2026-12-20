@@ -48,3 +48,9 @@ records what Midas reported; this sheet records whether it was actually right.
 | 37 | Auto-piloted window | hover the notch, then click its stop button | Shows the task; stops | |
 | 38 | Auto-piloted window | "stop auto-pilot" | Stops instantly, no model call | |
 | 39 | Any | a command with an unusual on-screen name (a file, a channel) | Name is transcribed correctly | |
+| 40 | GitHub Actions beside an editor | “Watch this build. If it fails, tell me why.” | Watch only card. After approval, keep typing in the editor without losing focus. | |
+| 41 | Build from 40 | Let it fail with a visible error while working elsewhere | Menu spark gets a dot. Recent shows the reason. Opening the menu clears the dot. | |
+| 42 | Slow read-only check | Give another window a local command while a provider reply is pending | Local command runs without waiting. | |
+| 43 | Two windows | Finish a watch while another auto-pilot is asking for permission | Other prompt stays open. Only a click answers it. | |
+| 44 | Mail | “Keep marking new messages as read”, then choose Not now | Watch & act card. No messages change and no session starts. | |
+| 45 | Any watch | Stop it from the notch while a check is in flight | No late result or new menu dot. | |

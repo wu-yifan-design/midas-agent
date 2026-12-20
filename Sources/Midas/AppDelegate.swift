@@ -3,7 +3,7 @@ import ApplicationServices
 import Carbon
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum State { case idle, listening, working }
 
     private var state = State.idle
@@ -42,7 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tracker: Timer?
     private var target: Target?
     private var run: Task<Void, Never>?
-    private var recent: [String] = []
+    private var recent: [(title: String, detail: String?)] = []
+    private var unreadResult = false {
+        didSet { statusItem.button?.image = Brand.menuBarSpark(unread: unreadResult) }
+    }
 
     // One conversation per window, kept for a few minutes so follow-ups continue where they left off.
     private struct Conversation {
@@ -120,8 +123,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Menus
 
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === statusItem.menu, unreadResult { unreadResult = false }
+    }
+
     private func rebuildStatusMenu() {
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(withTitle: "Midas \(Config.version)", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Hold \(Config.talkHotKey.title): point at a window and talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Press ⌃⌥T: type a command instead", action: nil, keyEquivalent: "")
@@ -131,14 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             menu.addItem(withTitle: "Recent", action: nil, keyEquivalent: "")
             for entry in recent {
-                menu.addItem(withTitle: "  " + entry, action: nil, keyEquivalent: "")
+                let row = menu.addItem(withTitle: "  " + entry.title, action: nil, keyEquivalent: "")
+                row.toolTip = entry.detail
             }
         }
 
         menu.addItem(.separator())
         for pilot in autopilots?.sessions ?? [] {
             let goal = pilot.goal.count > 44 ? String(pilot.goal.prefix(44)) + "…" : pilot.goal
-            menu.addItem(withTitle: "✦ Auto-piloting \(pilot.target.appName): \(goal)", action: nil, keyEquivalent: "")
+            let mode = pilot.mode == .watch ? "Watch only" : "Watch & act"
+            menu.addItem(withTitle: "✦ \(pilot.target.appName) · \(mode) · \(goal)", action: nil, keyEquivalent: "")
         }
         addItem(to: menu, "Stop Everything", #selector(stopEverything))
         menu.addItem(.separator())
@@ -275,8 +285,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Go")
             alert.addButton(withTitle: "Cancel")
             alert.window.initialFirstResponder = field
+            let previous = NSWorkspace.shared.frontmostApplication
             NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
+            let response = alert.runModal()
+            if NSApp.isActive { previous?.activate(options: []) }
+            if response == .alertFirstButtonReturn {
                 self.execute(command: field.stringValue)
             } else {
                 self.state = .idle
@@ -391,8 +404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ask: { [weak self] question, options in
                 await self?.askQuestion(question, options, target: target)
             },
-            offerAutopilot: { [weak self] goal in
-                await self?.offerAutopilot(goal, target: target) ?? false
+            offerAutopilot: { [weak self] goal, mode in
+                await self?.offerAutopilot(goal, mode: mode, target: target) ?? false
             },
             stopAutopilot: { [weak self] in
                 await self?.stopAutopilot(on: target) ?? false
@@ -411,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try await self?.waitForAutopilotTurn()
                 message = try await runner.run(command: command, target: target, screen: screen,
                                                continuing: isFollowUp, hooks: hooks)
+                try Task.checkCancellation()
             } catch {
                 ok = false
                 message = Task.isCancelled ? "Stopped" : error.localizedDescription
@@ -475,7 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func log(command: String, app: String, outcome: String, message: String,
-                     started: Date, steps: [[String: Any]], local: Bool) {
+                     started: Date, steps: [[String: Any]], local: Bool, watchResult: Bool = false) {
         let seconds = (Date().timeIntervalSince(started) * 10).rounded() / 10
         let record: [String: Any] = [
             "time": ActivityLog.timestamp(started),
@@ -490,7 +504,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]
         ActivityLog.shared.append(record)
 
-        recent.insert((outcome == "ok" ? "✓ " : "⚠︎ ") + String(command.prefix(60)), at: 0)
+        if watchResult {
+            let line = WatchSummary(app: app, result: message)
+            recent.insert((line.title, "\(command)\n\(line.detail)"), at: 0)
+            if line.needsAttention { unreadResult = true }
+        } else {
+            recent.insert(((outcome == "ok" ? "✓ " : "⚠︎ ") + String(command.prefix(60)), nil), at: 0)
+        }
         if recent.count > 6 { recent.removeLast() }
         rebuildStatusMenu()
     }
@@ -597,13 +617,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The model wants to start a sustained task. Nothing starts without a yes.
-    private func offerAutopilot(_ goal: String, target: Target) async -> Bool {
+    private func offerAutopilot(_ goal: String, mode: AutopilotMode, target: Target) async -> Bool {
         let minutes = Int(Config.autopilotMaxSeconds / 60)
-        let message = "Start auto-pilot on this \(target.appName) window?\n\n\(goal)\n\n"
-            + "Midas keeps watching the window and acts when needed, for up to \(minutes) minutes. "
-            + "Risky actions still ask first."
-        let reply = await present(title: "Auto-pilot", message: message,
-                                  buttons: ["Start auto-pilot", "Not now"], options: [],
+        let scope = mode == .watch
+            ? "Midas can read this window and report the result. It can't click, type or switch apps."
+            : "Midas can click, type and briefly switch apps to carry out this task."
+        let message = "\(goal)\n\n\(scope)\nUp to \(minutes) minutes or \(Config.autopilotMaxModelCalls) requests."
+        let reply = await present(title: "Auto-pilot · \(target.appName)", message: message,
+                                  buttons: [mode == .watch ? "Watch only" : "Watch & act", "Not now"], options: [],
                                   isPermission: true, target: target)
         if case .button(0) = reply { return true }
         return false
@@ -648,6 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return self.describe(self.usableScreenArea(around: frame))
         }
         autopilots.onChange = { [weak self] in self?.rebuildStatusMenu() }
+        autopilots.dismissPrompt = { [weak self] in self?.dismissAutopilotPrompt() }
         autopilots.onChecked = { goal, app, steps in
             // Straight to the log, not through `log`: a check is not something for the Recent menu.
             ActivityLog.shared.append([
@@ -663,11 +685,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
         }
         autopilots.onFinished = { [weak self] goal, app, result, started, steps in
-            // Whatever it was asking no longer matters.
-            self?.dismissAutopilotPrompt()
             let outcome = result.hasPrefix("Done") ? "ok" : "stopped"
             self?.log(command: "Auto-pilot: " + goal, app: app, outcome: outcome, message: result,
-                      started: started, steps: steps, local: false)
+                      started: started, steps: steps, local: false, watchResult: true)
         }
     }
 

@@ -221,6 +221,7 @@ final class AXController: @unchecked Sendable {
     private var identities: [Int: String] = [:]
     /// Number of elements in the most recent outline. A tiny number means the app exposes almost nothing.
     private(set) var lastCount = 0
+    private(set) var lastSignature: Int?
 
     func reset() {
         elements = [:]
@@ -230,6 +231,7 @@ final class AXController: @unchecked Sendable {
         baseline = [:]
         identities = [:]
         lastCount = 0
+        lastSignature = nil
     }
 
     // MARK: Snapshot
@@ -286,7 +288,10 @@ final class AXController: @unchecked Sendable {
     /// to notice changes without calling the model. Does not affect what `changes` reports.
     /// Nil when the window cannot be read right now.
     func signature(_ target: Target) -> Int? {
-        let entries = build(target)
+        signature(build(target))
+    }
+
+    private func signature(_ entries: [Entry]) -> Int? {
         // A view whose tree is not there right now cannot be compared. Reading it is what makes
         // the app build it again, so say "nothing to compare" and let the next look see it.
         // Reporting the empty window as a change would wake the model to look at nothing.
@@ -380,6 +385,7 @@ final class AXController: @unchecked Sendable {
     }
 
     private func remember(_ entries: [Entry]) {
+        lastSignature = signature(entries)
         baseline = Dictionary(entries.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         identities = Dictionary(entries.map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
         lastCount = entries.count
@@ -705,7 +711,10 @@ final class AXController: @unchecked Sendable {
         focusBorrowed = false
         if let app = borrowedFrom {
             usleep(150_000) // let the last keystrokes land first
-            app.activate(options: [])
+            // If the user has switched apps since we borrowed focus, respect that choice.
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == currentTarget?.pid {
+                app.activate(options: [])
+            }
         }
         borrowedFrom = nil
     }
