@@ -15,6 +15,7 @@ final class AutopilotFrame {
     private let plain: AutopilotLineView?
     private var relativeTo: CGWindowID = 0
     private var generation = 0
+    private var drawing = false
 
     init() {
         // Not `.zero`: a Metal view that starts out with no size in a panel with no size goes on
@@ -46,7 +47,7 @@ final class AutopilotFrame {
         panel.alphaValue = 1
         place(over: axFrame)
         restack()
-        glow?.run(true)
+        setDrawing(true)
     }
 
     func place(over axFrame: CGRect) {
@@ -70,17 +71,28 @@ final class AutopilotFrame {
         plain?.acting = acting
     }
 
+    private func setDrawing(_ visible: Bool) {
+        guard visible != drawing else { return }
+        drawing = visible
+        glow?.run(visible)
+        plain?.layer?.speed = visible ? 1 : 0
+    }
+
+    func refreshVisibility() {
+        setDrawing(panel.isVisible && panel.occlusionState.contains(.visible))
+    }
+
     /// Takes the frame off screen without ending it (the window is minimized or on another Space).
     func setVisible(_ visible: Bool) {
         if visible {
             guard !panel.isVisible else { return }
             restack()
-            glow?.run(true)
+            setDrawing(true)
         } else {
             guard panel.isVisible else { return }
             panel.orderOut(nil)
             // Nothing to draw for while it cannot be seen.
-            glow?.run(false)
+            setDrawing(false)
         }
     }
 
@@ -116,7 +128,10 @@ final class AutopilotGlowView: MTKView {
     static let radius: CGFloat = 12
 
     var acting = false {
-        didSet { if isPaused { needsDisplay = true } }
+        didSet {
+            preferredFramesPerSecond = acting ? 30 : 10
+            if isPaused { needsDisplay = true }
+        }
     }
 
     private var pipeline: MTLRenderPipelineState?
@@ -152,7 +167,7 @@ final class AutopilotGlowView: MTKView {
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         layer?.isOpaque = false
         // A slow pulse does not need more, and an auto-pilot can run for half an hour.
-        preferredFramesPerSecond = 30
+        preferredFramesPerSecond = 10
         isPaused = true
         return true
     }
@@ -255,7 +270,8 @@ final class AutopilotGlowView: MTKView {
         float2 q = abs(p - size * 0.5) - (size * 0.5 - pad - radius);
         float inset = radius - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0);
 
-        float depth = mix(52.0, 92.0, acting);
+        float depth = mix(12.0, 92.0, acting);
+        if (inset > depth * 1.1) { return float4(0.0); }
 
         // The pulse: a breath that swells and settles, and a ring it sends inward, fading as it goes.
         float breath = 0.5 - 0.5 * cos(6.2831853 * phase);
@@ -264,7 +280,7 @@ final class AutopilotGlowView: MTKView {
         float ringWidth = depth * 0.17;
         float ring = exp(-pow((inset - ringAt) / ringWidth, 2.0)) * (1.0 - phase) * (1.0 - phase);
 
-        float strength = mix(0.82, 1.0, acting);
+        float strength = mix(0.35, 1.0, acting);
         float density = exp(-max(inset, 0.0) / reach) * (0.6 + 0.4 * breath) * strength + ring * mix(0.34, 0.5, acting);
         density = clamp(density, 0.0, 1.0) * (1.0 - smoothstep(depth * 0.7, depth * 1.1, inset));
 
@@ -287,7 +303,7 @@ final class AutopilotGlowView: MTKView {
         color = mix(color, goldShine, sparkle);
 
         // The line on the window's edge, and a glow outside it.
-        float line = (1.0 - smoothstep(0.7, 1.7, abs(inset - 0.8))) * (0.78 + 0.22 * breath);
+        float line = (1.0 - smoothstep(0.3, mix(1.0, 1.7, acting), abs(inset - 0.6))) * (0.78 + 0.22 * breath);
         float outer = exp(inset / (3.5 + 3.0 * breath)) * (0.3 + 0.3 * breath) * mix(0.8, 1.0, acting);
 
         float alpha = inset > 0.0 ? max(inner, line) : max(outer, line);
@@ -328,7 +344,7 @@ final class AutopilotLineView: NSView {
         edge.frame = bounds
         edge.path = CGPath(roundedRect: bounds.insetBy(dx: pad, dy: pad), cornerWidth: radius, cornerHeight: radius,
                            transform: nil)
-        edge.lineWidth = acting ? 3 : 2
+        edge.lineWidth = acting ? 3 : 1
         edge.shadowRadius = acting ? 12 : 8
         CATransaction.commit()
 

@@ -12,17 +12,20 @@ final class AutopilotManager {
         let id: Int
         let target: Target
         let goal: String
-        let agent: Agent
+        let mode: AutopilotMode
+        let agent: Agent?
+        let activity: WindowActivity
         let notch: WindowNotch
         let glow: AutopilotFrame
         let started: Date
+        let deadline: Date
         let task: Task<Void, Never>
         var status: String
     }
 
     private(set) var sessions: [Session] = []
     private var nextID = 1
-    private var actingIDs: Set<Int> = []
+    private var actingID: Int?
     private var ticker: Timer?
     private var ticks = 0
     /// Where each session's window was last seen, so the notch and frame move only when it does.
@@ -36,8 +39,9 @@ final class AutopilotManager {
     var screenDescription: (CGRect) -> String = { _ in "" }
     /// Sessions were added or removed.
     var onChange: () -> Void = {}
+    var dismissPrompt: () -> Void = {}
     /// An auto-pilot ended: goal, app name, result, start time, actions taken.
-    var onFinished: (String, String, String, Date, [[String: Any]]) -> Void = { _, _, _, _, _ in }
+    var onFinished: (Session, String) -> Void = { _, _ in }
 
     /// An auto-pilot finished one look at its window and did something: goal, app name, and the
     /// actions of that look alone. Recorded as it happens, because the full record is only written
@@ -46,10 +50,19 @@ final class AutopilotManager {
     /// How many of each session's actions have been reported through `onChecked`.
     private var reported: [Int: Int] = [:]
 
-    /// True while any auto-pilot is talking to the model or acting. Foreground commands wait for it.
-    var isActing: Bool { !actingIDs.isEmpty }
+    /// Only a session that can drive the Mac needs the exclusive turn.
+    var isActing: Bool { actingID != nil }
 
     func start(_ request: AutopilotRequest, agent: Agent, target: Target) {
+        start(request, agent: agent, alert: nil, target: target)
+    }
+
+    func start(_ alert: TextAlert, target: Target) {
+        let request = AutopilotRequest(goal: "Find “\(alert.phrase)”", mode: .watch, interval: 5)
+        start(request, agent: nil, alert: alert, target: target)
+    }
+
+    private func start(_ request: AutopilotRequest, agent: Agent?, alert: TextAlert?, target: Target) {
         stop(window: target.window, reason: "Replaced by a new auto-pilot")
         if sessions.count >= Config.maxAutopilots, let oldest = sessions.first {
             end(oldest.id, "Stopped: too many auto-pilots at once")
@@ -76,10 +89,8 @@ final class AutopilotManager {
             ask: { [weak self] question, options in
                 await self?.requestAnswer(question, options, target)
             },
-            offerAutopilot: { _ in false },
-            stopAutopilot: { [weak self] in
-                await self?.endFromModel(id) ?? false
-            }
+            offerAutopilot: { _, _ in false },
+            stopAutopilot: { false }
         )
         let control = WatchControl(
             begin: { [weak self] in
@@ -91,28 +102,59 @@ final class AutopilotManager {
         )
 
         let goal = request.goal
-        let interval = request.interval
+        let started = Date()
+        let budget = WatchBudget(started: started, duration: Config.autopilotMaxSeconds,
+                                 requests: Config.autopilotMaxModelCalls)
         let screen = screenDescription(frame)
+        let activity = WindowActivity(target: target, interval: request.interval)
         let task = Task { @MainActor [weak self] in
-            let result = await agent.watch(target: target, goal: goal, interval: interval, screen: screen,
-                                           hooks: hooks, control: control)
+            let result: String
+            if let alert {
+                result = await Self.watchText(alert, target: target, updates: activity.updates, deadline: budget.deadline)
+            } else if let agent {
+                result = await agent.watch(target: target, request: request, budget: budget, updates: activity.updates,
+                                           screen: screen, hooks: hooks, control: control)
+            } else { return }
             self?.end(id, result)
         }
 
-        let session = Session(id: id, target: target, goal: goal, agent: agent, notch: notch, glow: glow,
-                              started: Date(), task: task, status: "Watching")
+        let session = Session(id: id, target: target, goal: goal, mode: request.mode,
+                              agent: agent, activity: activity, notch: notch, glow: glow,
+                              started: started, deadline: budget.deadline, task: task, status: "Watching")
         sessions.append(session)
         placed[id] = frame
         // The actions so far belong to the command that started it, which records them itself.
-        reported[id] = agent.steps.count
+        reported[id] = agent?.steps.count
         // The frame goes just above the window and the notch just above the frame. Both stacked
         // on the window itself would leave the notch underneath, since each lands directly on it.
         glow.show(over: frame, above: target.windowID)
-        notch.show(.watching, title: "Auto-pilot", status: session.status, context: goal,
+        let title = alert != nil ? "On device" : (request.mode == .watch ? "Read only" : "Auto-pilot")
+        notch.show(.watching, title: title,
+                   status: session.status, context: goal,
                    caption: caption(for: session), over: frame, floating: false, above: glow.windowNumber,
                    canStop: true, emphasized: true)
         startTicker()
         onChange()
+    }
+
+    /// Run AX reads away from AppKit, with no provider credentials or screenshot fallback.
+    private nonisolated static func watchText(_ alert: TextAlert, target: Target,
+                                              updates: AsyncStream<Void>, deadline: Date) async -> String {
+        let ax = AXController()
+        var unreadable = 0
+        for await _ in updates {
+            if Task.isCancelled { break }
+            if Date() >= deadline { return Agent.timeLimit }
+            if Safety.isExcluded(target) { return "Stopped: this app is excluded" }
+            guard let found = ax.contains(alert, in: target) else {
+                unreadable += 1
+                if unreadable >= 3 { return "Stopped: window closed or unreadable" }
+                continue
+            }
+            unreadable = 0
+            if found { return "Done: Found “\(alert.phrase)”" }
+        }
+        return "Stopped"
     }
 
     /// Stops the auto-pilot on a window. Returns false when there was none.
@@ -132,13 +174,16 @@ final class AutopilotManager {
     private func end(_ id: Int, _ result: String) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         let session = sessions.remove(at: index)
-        actingIDs.remove(id)
         placed[id] = nil
         reported[id] = nil
         session.task.cancel()
+        session.activity.stop()
+        // A different watch may finish while the acting pilot is waiting for consent.
+        // Keep the exclusive turn until its task unwinds and gives focus back.
+        if actingID == id { dismissPrompt() }
         session.glow.finish()
         session.notch.finish(result, mode: result.hasPrefix("Done") ? .done : .waiting)
-        onFinished(session.goal, session.target.appName, result, session.started, session.agent.steps)
+        onFinished(session, result)
         if sessions.isEmpty {
             ticker?.invalidate()
             ticker = nil
@@ -146,25 +191,23 @@ final class AutopilotManager {
         onChange()
     }
 
-    private func endFromModel(_ id: Int) -> Bool {
-        guard sessions.contains(where: { $0.id == id }) else { return false }
-        end(id, "Stopped")
-        return true
-    }
-
     /// Checks that nothing else is driving the Mac and claims the turn, in one step on the main actor.
     private func beginActing(_ id: Int) -> Bool {
-        guard isIdle(), actingIDs.isEmpty, sessions.contains(where: { $0.id == id }) else { return false }
-        actingIDs.insert(id)
+        guard let session = sessions.first(where: { $0.id == id }) else { return false }
+        if session.mode == .watch { return true }
+        guard isIdle(), actingID == nil else { return false }
+        actingID = id
         showActing(id, true)
         return true
     }
 
     private func endActing(_ id: Int) {
-        actingIDs.remove(id)
-        showActing(id, false)
+        if actingID == id {
+            actingID = nil
+            showActing(id, false)
+        }
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        let steps = session.agent.steps
+        guard let steps = session.agent?.steps else { return }
         let seen = reported[id] ?? 0
         reported[id] = steps.count
         // The agent drops its oldest actions past a limit, so the count can fall behind.
@@ -220,6 +263,11 @@ final class AutopilotManager {
         ticks += 1
         let slow = ticks % 20 == 0
         for session in sessions {
+            // Also stop a request or a prompt still in flight when the deadline arrives.
+            if slow, Date() >= session.deadline {
+                end(session.id, Agent.timeLimit)
+                continue
+            }
             guard let place = WindowPicker.place(of: session.target.windowID), place.onScreen else {
                 session.notch.setVisible(false)
                 session.glow.setVisible(false)
@@ -233,6 +281,7 @@ final class AutopilotManager {
                 session.notch.place(over: place.frame)
             }
             if slow {
+                session.glow.refreshVisibility()
                 session.notch.setCaption(caption(for: session))
                 // Raising the window puts it above its own frame and notch; put them back,
                 // frame first, because the notch is stacked on the frame.

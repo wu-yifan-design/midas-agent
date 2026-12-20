@@ -189,6 +189,7 @@ final class AXController: @unchecked Sendable {
         /// True for the window's own text and controls; false for the window itself, its
         /// title-bar buttons and bare containers.
         let content: Bool
+        let matchesAlert: Bool
     }
 
     /// How one element reads in the outline, before its id is attached.
@@ -221,6 +222,7 @@ final class AXController: @unchecked Sendable {
     private var identities: [Int: String] = [:]
     /// Number of elements in the most recent outline. A tiny number means the app exposes almost nothing.
     private(set) var lastCount = 0
+    private(set) var lastSignature: Int?
 
     func reset() {
         elements = [:]
@@ -230,6 +232,7 @@ final class AXController: @unchecked Sendable {
         baseline = [:]
         identities = [:]
         lastCount = 0
+        lastSignature = nil
     }
 
     // MARK: Snapshot
@@ -286,7 +289,19 @@ final class AXController: @unchecked Sendable {
     /// to notice changes without calling the model. Does not affect what `changes` reports.
     /// Nil when the window cannot be read right now.
     func signature(_ target: Target) -> Int? {
-        let entries = build(target)
+        // Polls never expose ids to the model. Avoid retaining every transient row in a live log.
+        signature(build(target, assignIDs: false))
+    }
+
+    /// Search actual labels and values before outline truncation. Never search generated
+    /// element ids, control roles, the Midas UI, or screenshots.
+    func contains(_ alert: TextAlert, in target: Target) -> Bool? {
+        let entries = build(target, assignIDs: false, alert: alert)
+        if entries.contains(where: { $0.matchesAlert }) { return true }
+        return isHollow(entries) ? nil : false
+    }
+
+    private func signature(_ entries: [Entry]) -> Int? {
         // A view whose tree is not there right now cannot be compared. Reading it is what makes
         // the app build it again, so say "nothing to compare" and let the next look see it.
         // Reporting the empty window as a change would wake the model to look at nothing.
@@ -380,6 +395,7 @@ final class AXController: @unchecked Sendable {
     }
 
     private func remember(_ entries: [Entry]) {
+        lastSignature = signature(entries)
         baseline = Dictionary(entries.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         identities = Dictionary(entries.map { ($0.id, $0.identity) }, uniquingKeysWith: { first, _ in first })
         lastCount = entries.count
@@ -422,15 +438,15 @@ final class AXController: @unchecked Sendable {
         entries.count < 8 && !entries.contains { $0.content }
     }
 
-    private func build(_ target: Target) -> [Entry] {
+    private func build(_ target: Target, assignIDs: Bool = true, alert: TextAlert? = nil) -> [Entry] {
         var entries: [Entry] = []
         let clip = axFrame(target.window) ?? target.frame
-        walk(target.window, depth: 0, indent: 0, clip: clip, entries: &entries)
+        walk(target.window, depth: 0, indent: 0, clip: clip, assignIDs: assignIDs, alert: alert, entries: &entries)
         return entries
     }
 
-    private func walk(_ element: AXUIElement, depth: Int, indent: Int, clip: CGRect,
-                      entries: inout [Entry]) {
+    private func walk(_ element: AXUIElement, depth: Int, indent: Int, clip: CGRect, assignIDs: Bool,
+                      alert: TextAlert?, entries: inout [Entry]) {
         guard entries.count < Config.maxNodes, depth < 40 else { return }
         let node = fetch(element)
 
@@ -444,15 +460,18 @@ final class AXController: @unchecked Sendable {
         let show = depth == 0 || !summary.label.isEmpty || Self.actionable.contains(node.role)
         var childIndent = indent
         if show {
-            let elementID = id(for: element)
+            let elementID = assignIDs ? id(for: element) : 0
             let content = summary.isText
                 || (Self.actionable.contains(node.role) && !Self.titleBarButtons.contains(node.subrole))
-            entries.append(Entry(id: elementID, indent: indent, text: line(elementID, summary),
-                                 identity: identity(summary), content: content))
+            let matched = alert.map { $0.matches(summary.label) || $0.matches(summary.value) } ?? false
+            entries.append(Entry(id: elementID, indent: indent, text: alert == nil ? line(elementID, summary) : "",
+                                 identity: assignIDs ? identity(summary) : "", content: content, matchesAlert: matched))
             childIndent += 1
         }
         for child in node.children {
-            walk(child, depth: depth + 1, indent: childIndent, clip: clip, entries: &entries)
+            if entries.last?.matchesAlert == true { return }
+            walk(child, depth: depth + 1, indent: childIndent, clip: clip,
+                 assignIDs: assignIDs, alert: alert, entries: &entries)
         }
     }
 
@@ -535,6 +554,8 @@ final class AXController: @unchecked Sendable {
         }
         node.role = get(0) as? String ?? ""
         node.subrole = get(1) as? String ?? ""
+        // Keep only the role for secure fields, even if an app exposes a value or child text.
+        if node.subrole == "AXSecureTextField" { return node }
         node.title = get(2) as? String ?? ""
         node.desc = get(3) as? String ?? ""
         node.placeholder = get(4) as? String ?? ""
@@ -574,6 +595,7 @@ final class AXController: @unchecked Sendable {
     /// Human-readable name of an element, for the HUD.
     func label(for id: Int) -> String {
         guard let element = elements[id] else { return "element \(id)" }
+        if isSecureField(element) { return "password field" }
         for name in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
             if let text = axString(element, name), !text.isEmpty { return "“\(clean(text, 40))”" }
         }
@@ -596,7 +618,9 @@ final class AXController: @unchecked Sendable {
     }
 
     private func plainText(_ element: AXUIElement) -> String? {
+        guard !isSecureField(element) else { return nil }
         for candidate in [element] + Array(axChildren(element).prefix(4)) {
+            if isSecureField(candidate) { continue }
             for name in ["AXTitle", "AXDescription", "AXValue", "AXHelp"] {
                 if let text = axAttr(candidate, name) as? String, !text.isEmpty { return text }
             }
@@ -705,7 +729,10 @@ final class AXController: @unchecked Sendable {
         focusBorrowed = false
         if let app = borrowedFrom {
             usleep(150_000) // let the last keystrokes land first
-            app.activate(options: [])
+            // If the user has switched apps since we borrowed focus, respect that choice.
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == currentTarget?.pid {
+                app.activate(options: [])
+            }
         }
         borrowedFrom = nil
     }
@@ -889,7 +916,7 @@ final class AXController: @unchecked Sendable {
         return "ok"
     }
 
-    func scroll(_ id: Int?, direction: String, amount: Int, _ target: Target) -> String {
+    func scroll(_ id: Int?, direction: String, amount: Int, _ target: Target, underPointer: Bool = false) -> String {
         let windowFrame = axFrame(target.window) ?? target.frame
         var point = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
         if let id {
@@ -906,16 +933,24 @@ final class AXController: @unchecked Sendable {
         case "right": horizontal = -lines
         default: return "error: direction must be up, down, left or right"
         }
-        // Scroll events go to whatever is under the cursor, so hop there and back.
+        // Local commands can act right where the user pointed. Never scroll another window
+        // if the cursor has moved away while waiting for an auto-pilot to give up its turn.
         let home = WindowPicker.cursor()
-        CGWarpMouseCursorPosition(point)
-        usleep(30_000)
+        if underPointer {
+            guard WindowPicker.underCursor(reusing: nil)?.windowID == target.windowID,
+                  windowFrame.contains(home) else { return "error: Point at the window to scroll." }
+        } else {
+            CGWarpMouseCursorPosition(point)
+            usleep(30_000)
+        }
         let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                             wheel1: vertical, wheel2: horizontal, wheel3: 0)
         event?.post(tap: .cghidEventTap)
-        usleep(120_000)
-        CGWarpMouseCursorPosition(home)
-        return "ok"
+        if !underPointer {
+            usleep(120_000)
+            CGWarpMouseCursorPosition(home)
+        }
+        return event == nil ? "error: Could not scroll." : "ok"
     }
 
     private func moveWindow(_ input: [String: Any], _ target: Target) -> String {
@@ -943,12 +978,15 @@ final class AXController: @unchecked Sendable {
         if let value = AXValueCreate(.cgPoint, &origin) { axSet(target.window, "AXPosition", value) }
         if let value = AXValueCreate(.cgSize, &size) { axSet(target.window, "AXSize", value) }
         if let value = AXValueCreate(.cgPoint, &origin) { axSet(target.window, "AXPosition", value) }
+        // Most apps apply the request synchronously. Keep the grace period for slower ones.
+        if let landed = axFrame(target.window), landed == frame { return landed }
         usleep(150_000)
         return axFrame(target.window) ?? frame
     }
 
     private func read(_ id: Int) -> String {
         guard let element = elements[id] else { return unknown(id) }
+        if isSecureField(element) { return "error: Midas does not read password fields." }
         if let text = axAttr(element, "AXValue") as? String, !text.isEmpty {
             return String(text.prefix(6000))
         }

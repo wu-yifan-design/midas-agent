@@ -27,9 +27,12 @@ and choose **Open Anyway**. macOS may ask for an administrator password. Or run:
 xattr -cr /Applications/Midas.app
 ```
 
-The Setup window opens on first launch. It shows each permission with a live status and a button to
-grant it, tests the model API connection, and states what leaves the Mac. Reopen it any time from the
-hand icon in the menu bar → **Setup…**. The Model row's **Set up…** opens **Settings…**.
+The 0.2 source build starts with Accessibility. If no key is configured, **Set up…** opens
+model settings. You can skip the key for local shortcuts and literal text alerts. The first
+hold asks for microphone and speech access. After granting access, hold again to speak.
+Only a foreground task needing an image can request Screen Recording. You may need to restart
+Midas after granting it. Reopen all permissions from the menu-bar spark → **Setup…**.
+The 0.1.1 download shows all these options on first launch.
 
 ## Build from source
 
@@ -40,7 +43,7 @@ Needs Xcode, or the Xcode command-line tools.
 open build/Midas.app
 ```
 
-`./build.sh` also writes `build/Midas-0.1.0.dmg`, a disk image with the app and an Applications
+`./build.sh` also writes `build/Midas-0.2.0.dmg`, a disk image with the app and an Applications
 shortcut. On a Mac it signs with a self-signed "Midas Local Signing" certificate, created on first
 run, so permission grants survive rebuilds. `CI=true` (set by GitHub Actions) or `MIDAS_ADHOC=1`
 signs ad-hoc instead: no login keychain and no `tccutil reset`. `MIDAS_SKIP_TCC_RESET=1` keeps the
@@ -61,9 +64,9 @@ workflow is ad-hoc signed. That job does not apply a Developer ID and does not n
 | Action | Keys |
 | --- | --- |
 | Point + talk | Hold `⌃⌥Space`, hover the window, speak, release |
-| Type instead of talk | `⌃⌥T` while hovering the window |
+| Type a command | Tap `⌃⌥Space` or press `⌃⌥T`. Type in the notch, then press Return. Esc cancels. |
 | Answer a prompt | Click a button, press `Return` or its number, or hold `⌃⌥Space` and say it |
-| Type an answer to a question | `⌃⌥T` while the question is showing |
+| Type an answer to a question | Tap `⌃⌥Space` or press `⌃⌥T`. Esc returns to the choices. |
 | Skip a prompt / stop a running command | `Esc`, or the stop button on the window's notch |
 | Stop everything, auto-pilots included | Menu-bar icon → **Stop Everything** |
 
@@ -84,22 +87,43 @@ remembers up to six windows; a conversation that grows past 30 messages starts o
 edge, showing what Midas is doing, with a stop button. Clicking it, or pressing `Esc`, ends the
 command at once.
 
-**Auto-pilot.** Ask for something sustained ("keep accepting these as they come in", "watch this
-build and tell me when it fails", "whenever a new row appears, mark it read") and Midas offers to
-start an auto-pilot on that window. If you agree:
+**Local commands in 0.2.** Try “left half”, “scroll down”, “把这个窗口放左边” or “往下滚一点”.
+Window moves and scrolling give a brief flash. No API key is needed. Tap the shortcut to avoid
+speech recognition altogether.
+
+**Auto-pilot in 0.2.** Ask for a sustained task on a window. Check the goal and the button
+on the confirmation card. Choose **Not now** to decline, or approve the proposed mode.
+
+- **Watch on this Mac** matches “Notify me when ‘Build failed’ appears” or “等出现「构建失败」提醒我”.
+  The card shows the literal phrase. After approval, the first case-insensitive match in a
+  readable label or value ends the watch, even if the text is already present. No screenshots
+  or model requests. Text split across controls, clipped by the outline limit or drawn on a
+  canvas may not match. “Stop watching” or “停止监控” stops it locally.
+- **Watch only** suits “Watch this build and tell me why it fails.” Midas can inspect the window,
+  read text and request screenshots. It cannot click, type, switch apps or ask follow-up questions
+  during the watch. You can give another command while it checks.
+- **Watch & act** suits “Mark new messages as read.” Midas can operate the window.
+  Keyboard and mouse actions may briefly switch apps. Risky actions still use the usual
+  confirmation settings. Answer a background prompt by clicking.
+
+When a watch finishes or needs attention, a dot appears on the menu-bar spark.
+Open the menu to clear the dot and read the result in **Recent**. Hover over the entry for
+the goal and more detail. Stopping a watch yourself leaves the dot off.
+
+During a session:
 
 - The window gets a gold edge whose glow fades into the window as a fine dither and pulses slowly,
   and an **Auto-pilot** notch. The pulse deepens and speeds up while it acts. Rest the pointer on the notch to see the task and how long
   it has run. Its stop button ends it; so does saying "stop auto-pilot" to that
   window.
-- It looks at the window every few seconds and only calls the model when something has changed.
-  While nothing needs doing it checks less often.
-- Clicks and menu commands happen in the background. When it has to type, it switches to its window
-  for a moment and switches back to the app you were in.
-- Risky actions still ask first, with a card you answer by clicking.
-- It stops itself after 30 minutes or 40 model calls, whichever comes first, when the goal is met,
+- It checks once after approval, then listens for accessibility changes and coalesces bursts.
+  Periodic checks cover apps that omit events. Model watches compare the accessibility outline.
+  It spaces checks out when there is nothing to do. A failed read can be retried.
+  A check interrupted after an action is never automatically replayed.
+  Changes drawn only on a canvas may be missed. If the outline stays unreadable, the watch stops.
+- It stops itself after 30 minutes or 40 model requests (including retries), whichever comes first, when the goal is met,
   or when its window closes. Up to three windows can be on auto-pilot at once.
-- A command you give yourself always comes first: the auto-pilot waits its turn.
+- Only one task can operate the Mac at a time.
 
 **Voice.** On macOS 26 and later Midas uses Apple's newer on-device speech engine when this Mac
 supports it, and otherwise Apple's on-device dictation engine. Both keep audio on the Mac. The
@@ -108,7 +132,7 @@ recognizer is used. Setup shows which one is active.
 Midas also tells the recognizer which words are on screen (button, menu and app names).
 To force the classic engine: `defaults write com.midas.prototype classicSpeech -bool YES`.
 
-## What 0.1 includes
+## Other features
 
 - **Enforced safety.** Code, not the model, decides when to ask. Clicking or choosing anything
   labelled delete, send, pay, quit and similar, destructive shortcuts, and Return in messaging apps
@@ -196,7 +220,8 @@ Accessibility with a device-management privacy profile. The release workflow doe
 | `Accessibility.swift` | Finds the window under the cursor, outlines its controls, executes actions |
 | `Agent.swift` | Tool-use loop: outline + command in, tool calls out |
 | `Safety.swift` | Which actions need confirmation, which apps are off limits |
-| `LocalCommands.swift` | Window commands that run without the model |
+| `LocalCommand.swift` | Hotkey gestures, local window commands and literal text alerts |
+| `WindowActivity.swift` | Per-window Accessibility notifications and polling fallback |
 | `Capture.swift` | Window screenshots for the vision fallback |
 | `Speech.swift` | Push-to-talk transcription, on-device when available |
 | `Overlay.swift`, `SetupWindow.swift` | Gold frame around the target window; first-run checklist |
@@ -232,8 +257,8 @@ Paths above are under `Sources/Midas/` unless noted.
 - **The microphone is not kept warm**, by choice: an always-on mic shows the recording indicator
   permanently. The first syllable can be clipped if you speak the instant you press.
 - **Web text fields** sometimes ignore `set_value`; the model is told to click and type instead.
-- **Privacy:** the pointed window's visible text, and a screenshot when the fallback is used, are
-  sent to the model provider chosen in Settings with each command. Anthropic is the default until
+- **Privacy:** for model tasks, the pointed window's visible text, and a screenshot when the fallback is used, are
+  sent to the model provider chosen in Settings. Anthropic is the default until
   you pick another.
 
 ## Website

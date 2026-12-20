@@ -11,7 +11,7 @@ struct HotKeyPreset {
 enum Config {
     static let version: String = {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.1"
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "0.2.0"
     }()
 
     // MARK: Hotkeys

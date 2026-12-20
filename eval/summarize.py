@@ -37,10 +37,13 @@ def timing(label, group):
     if seconds:
         ordered = sorted(seconds)
         p90 = ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))]
-        print(f"{label}: median {statistics.median(seconds):.1f}s, p90 {p90:.1f}s")
+        print(f"{label}: median {statistics.median(seconds):.3f}s, p90 {p90:.3f}s")
 
-timing("Local commands", local)
-timing("Model commands", model)
+def interactive(row):
+    return row.get("outcome") != "check" and not row.get("command", "").startswith("Auto-pilot: ")
+
+timing("Local commands", [row for row in local if interactive(row)])
+timing("Model commands", [row for row in model if interactive(row)])
 steps = [len(r.get("steps", [])) for r in model]
 if steps:
     print(f"Tool calls per model command: median {statistics.median(steps):.0f}, max {max(steps)}")

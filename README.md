@@ -15,10 +15,12 @@ Point at a window. Say what you want. Midas clicks and types for you.</p>
 
 ![“Watch this build. If it fails, tell me why.” Midas Auto-pilot watches GitHub Actions in the gold-framed window while you keep coding in the other.](docs/window.svg)
 
-**Hold `⌃⌥Space`** and point at a window. When the gold frame appears, speak and release to run.<br>
-**Type instead** with `⌃⌥T`. **Stop** with `Esc`.
+Point at a window. **Hold `⌃⌥Space`** to talk, release to run. **Esc** stops the command.<br>
+**Tap** the same shortcut to type in the 0.2 source build. `⌃⌥T` also works on 0.1.1.
 
-Midas asks before sending or deleting. For recurring tasks, approve **Auto-pilot** to watch the selected window for up to 30 minutes.
+Midas asks before sending or deleting by default. **Auto-pilot** can watch a window for up to 30 minutes.
+
+**[New in 0.2](docs/reference.md#use)** · Try “Notify me when ‘Build failed’ appears” for a local alert without an API key. Look for the dot on the menu bar.
 
 ## Install
 

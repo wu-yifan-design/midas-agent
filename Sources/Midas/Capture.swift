@@ -20,6 +20,15 @@ enum Capture {
 
     static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
+    @MainActor private static var requested = false
+
+    /// Ask at most once per launch, only for a foreground task that needs the window image.
+    @MainActor static func requestIfNeeded() {
+        guard !hasPermission, !requested, !Task.isCancelled else { return }
+        requested = true
+        CGRequestScreenCaptureAccess()
+    }
+
     static func window(_ target: Target) async throws -> Shot {
         let frame = axFrame(target.window) ?? target.frame
         let image = try await image(of: target, frame: frame, maxEdge: maxEdge)
