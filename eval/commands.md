@@ -54,3 +54,5 @@ records what Midas reported; this sheet records whether it was actually right.
 | 43 | Two windows | Finish a watch while another auto-pilot is asking for permission | Other prompt stays open. Only a click answers it. | |
 | 44 | Mail | “Keep marking new messages as read”, then choose Not now | Watch & act card. No messages change and no session starts. | |
 | 45 | Any watch | Stop it from the notch while a check is in flight | No late result or new menu dot. | |
+| 46 | Active watch | Add the app to Settings → excluded apps | Monitoring stops. No further model requests or actions. | |
+| 47 | Login form with dummy data | Ask to read the form including a secure field | No password value in the outline, direct reads, child text or result. | |

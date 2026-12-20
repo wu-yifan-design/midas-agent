@@ -288,7 +288,8 @@ final class AXController: @unchecked Sendable {
     /// to notice changes without calling the model. Does not affect what `changes` reports.
     /// Nil when the window cannot be read right now.
     func signature(_ target: Target) -> Int? {
-        signature(build(target))
+        // Polls never expose ids to the model. Avoid retaining every transient row in a live log.
+        signature(build(target, assignIDs: false))
     }
 
     private func signature(_ entries: [Entry]) -> Int? {
@@ -428,14 +429,14 @@ final class AXController: @unchecked Sendable {
         entries.count < 8 && !entries.contains { $0.content }
     }
 
-    private func build(_ target: Target) -> [Entry] {
+    private func build(_ target: Target, assignIDs: Bool = true) -> [Entry] {
         var entries: [Entry] = []
         let clip = axFrame(target.window) ?? target.frame
-        walk(target.window, depth: 0, indent: 0, clip: clip, entries: &entries)
+        walk(target.window, depth: 0, indent: 0, clip: clip, assignIDs: assignIDs, entries: &entries)
         return entries
     }
 
-    private func walk(_ element: AXUIElement, depth: Int, indent: Int, clip: CGRect,
+    private func walk(_ element: AXUIElement, depth: Int, indent: Int, clip: CGRect, assignIDs: Bool,
                       entries: inout [Entry]) {
         guard entries.count < Config.maxNodes, depth < 40 else { return }
         let node = fetch(element)
@@ -450,7 +451,7 @@ final class AXController: @unchecked Sendable {
         let show = depth == 0 || !summary.label.isEmpty || Self.actionable.contains(node.role)
         var childIndent = indent
         if show {
-            let elementID = id(for: element)
+            let elementID = assignIDs ? id(for: element) : 0
             let content = summary.isText
                 || (Self.actionable.contains(node.role) && !Self.titleBarButtons.contains(node.subrole))
             entries.append(Entry(id: elementID, indent: indent, text: line(elementID, summary),
@@ -458,7 +459,7 @@ final class AXController: @unchecked Sendable {
             childIndent += 1
         }
         for child in node.children {
-            walk(child, depth: depth + 1, indent: childIndent, clip: clip, entries: &entries)
+            walk(child, depth: depth + 1, indent: childIndent, clip: clip, assignIDs: assignIDs, entries: &entries)
         }
     }
 
@@ -541,6 +542,8 @@ final class AXController: @unchecked Sendable {
         }
         node.role = get(0) as? String ?? ""
         node.subrole = get(1) as? String ?? ""
+        // Keep only the role for secure fields, even if an app exposes a value or child text.
+        if node.subrole == "AXSecureTextField" { return node }
         node.title = get(2) as? String ?? ""
         node.desc = get(3) as? String ?? ""
         node.placeholder = get(4) as? String ?? ""
@@ -580,6 +583,7 @@ final class AXController: @unchecked Sendable {
     /// Human-readable name of an element, for the HUD.
     func label(for id: Int) -> String {
         guard let element = elements[id] else { return "element \(id)" }
+        if isSecureField(element) { return "password field" }
         for name in ["AXTitle", "AXDescription", "AXPlaceholderValue"] {
             if let text = axString(element, name), !text.isEmpty { return "“\(clean(text, 40))”" }
         }
@@ -602,7 +606,9 @@ final class AXController: @unchecked Sendable {
     }
 
     private func plainText(_ element: AXUIElement) -> String? {
+        guard !isSecureField(element) else { return nil }
         for candidate in [element] + Array(axChildren(element).prefix(4)) {
+            if isSecureField(candidate) { continue }
             for name in ["AXTitle", "AXDescription", "AXValue", "AXHelp"] {
                 if let text = axAttr(candidate, name) as? String, !text.isEmpty { return text }
             }
@@ -958,6 +964,7 @@ final class AXController: @unchecked Sendable {
 
     private func read(_ id: Int) -> String {
         guard let element = elements[id] else { return unknown(id) }
+        if isSecureField(element) { return "error: Midas does not read password fields." }
         if let text = axAttr(element, "AXValue") as? String, !text.isEmpty {
             return String(text.prefix(6000))
         }

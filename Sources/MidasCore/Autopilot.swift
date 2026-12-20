@@ -19,6 +19,23 @@ public enum AutopilotMode: String, Sendable {
     }
 }
 
+/// One budget per approved session, shared across tool turns and transport retries.
+public struct WatchBudget: Sendable {
+    public let deadline: Date
+    public private(set) var remaining: Int
+
+    public init(started: Date, duration: TimeInterval, requests: Int) {
+        deadline = started.addingTimeInterval(duration)
+        remaining = requests
+    }
+
+    public mutating func reserveRequest(at now: Date) -> Bool {
+        guard now < deadline, remaining > 0 else { return false }
+        remaining -= 1
+        return true
+    }
+}
+
 public enum WatchVerdict: Equatable, Sendable {
     case wait
     case done(String)

@@ -39,6 +39,19 @@ final class AutopilotTests: XCTestCase {
         XCTAssertFalse(progress.needsCheck(11))
     }
 
+    func testRequestBudgetAlsoAppliesToRetriesAndNestedTurns() {
+        let start = Date(timeIntervalSince1970: 0)
+        var budget = WatchBudget(started: start, duration: 1800, requests: 40)
+        for _ in 1...40 { XCTAssertTrue(budget.reserveRequest(at: start)) }
+        XCTAssertFalse(budget.reserveRequest(at: start))
+        XCTAssertEqual(budget.remaining, 0)
+
+        var timer = WatchBudget(started: start, duration: 1800, requests: 40)
+        XCTAssertTrue(timer.reserveRequest(at: start.addingTimeInterval(1799)))
+        XCTAssertFalse(timer.reserveRequest(at: start.addingTimeInterval(1800)))
+        XCTAssertEqual(timer.remaining, 39)
+    }
+
     func testBusyWindowBacksOffAndActionsResetTheDelay() {
         var progress = WatchProgress(interval: 5)
         for (index, seconds) in [5, 10, 20, 40, 60, 60, 60].enumerated() {

@@ -44,7 +44,7 @@ final class Agent: @unchecked Sendable {
 
     private var messages: [[String: Any]] = []
     private var shot: Capture.Shot?
-    private var callsLeft: Int?
+    private var watchBudget: WatchBudget?
     private var attemptedAction = false
     /// Tool calls made since the latest command started, for the activity log.
     /// Read from the main thread while a run may still be adding to it, hence the lock.
@@ -203,9 +203,9 @@ final class Agent: @unchecked Sendable {
         var lastFrame = axFrame(target.window) ?? target.frame
 
         for _ in 0..<Config.maxSteps {
-            try Task.checkCancellation()
-            let reply = try await send(messages, mode: mode)
-            try Task.checkCancellation()
+            try checkActive(target)
+            let reply = try await send(messages, mode: mode, target: target)
+            try checkActive(target)
             let stored = ModelWire.assistantMessage(from: reply)
             let content = (stored["content"] as? [[String: Any]]) ?? []
             messages.append(stored)
@@ -243,7 +243,7 @@ final class Agent: @unchecked Sendable {
             var failed = false
 
             for call in calls {
-                try Task.checkCancellation()
+                try checkActive(target)
                 let name = (call["name"] as? String) ?? ""
                 let input = (call["input"] as? [String: Any]) ?? [:]
                 var output: Any = ""
@@ -252,7 +252,7 @@ final class Agent: @unchecked Sendable {
                 if !declined, !failed, let found = risk(name, input, target) {
                     allowed = await hooks.confirm(found)
                 }
-                try Task.checkCancellation()
+                try checkActive(target)
 
                 if declined {
                     output = "Skipped: the user declined an earlier action."
@@ -352,10 +352,20 @@ final class Agent: @unchecked Sendable {
 
     // MARK: Auto-pilot
 
+    static var timeLimit: String {
+        "Stopped: reached the \(Int(Config.autopilotMaxSeconds / 60)) minute limit"
+    }
+
+    private func checkActive(_ target: Target) throws {
+        try Task.checkCancellation()
+        if let budget = watchBudget, Date() >= budget.deadline { throw MidasError(Self.timeLimit) }
+        if Safety.isExcluded(target) { throw MidasError("Midas is turned off for this app.") }
+    }
+
     /// Evaluate once on approval, then only on changes to the accessibility outline.
-    func watch(target: Target, request: AutopilotRequest, screen: String,
+    func watch(target: Target, request: AutopilotRequest, budget: WatchBudget, screen: String,
                hooks: AgentHooks, control: WatchControl) async -> String {
-        callsLeft = Config.autopilotMaxModelCalls
+        watchBudget = budget
         var progress = WatchProgress(interval: request.interval)
         var missing = 0
         var unreadable = 0
@@ -369,6 +379,8 @@ final class Agent: @unchecked Sendable {
                 if Task.isCancelled { break }
             }
             first = false
+            if Date() >= budget.deadline { return Self.timeLimit }
+            if Safety.isExcluded(target) { return "Stopped: this app is excluded" }
             guard axFrame(target.window) != nil else {
                 missing += 1
                 if missing >= 3 { return "Stopped: the window was closed" }
@@ -394,8 +406,12 @@ final class Agent: @unchecked Sendable {
             } catch {
                 await control.end()
                 if Task.isCancelled { break }
-                guard callsLeft != 0 else { return callLimit }
-                guard progress.shouldRetry(acted: attemptedAction) else {
+                if Date() >= budget.deadline { return Self.timeLimit }
+                guard watchBudget?.remaining != 0 else { return callLimit }
+                if Safety.isExcluded(target) { return "Stopped: this app is excluded" }
+                let transient = RetryPolicy.isRetryableError(error) || error is TemporaryProviderError
+                guard transient, progress.shouldRetry(acted: attemptedAction) else {
+                    if attemptedAction { return "Stopped: check the window before trying again" }
                     return "Stopped: \(error.localizedDescription)"
                 }
                 hooks.status("Retrying")
@@ -408,7 +424,7 @@ final class Agent: @unchecked Sendable {
             case .done(let detail): return detail.isEmpty ? "Done" : "Done: \(detail)"
             case .blocked(let reason): return "Stopped: \(reason)"
             case .wait:
-                guard callsLeft != 0 else { return callLimit }
+                guard watchBudget?.remaining != 0 else { return callLimit }
                 progress.waiting(after: ax.lastSignature, acted: attemptedAction)
                 nextWake = Date().addingTimeInterval(progress.delay)
                 hooks.status("Watching")
@@ -592,7 +608,12 @@ final class Agent: @unchecked Sendable {
 
     // MARK: Connection
 
-    private func send(_ messages: [[String: Any]], mode: AutopilotMode?) async throws -> [String: Any] {
+    private struct TemporaryProviderError: LocalizedError {
+        let status: Int
+        var errorDescription: String? { "Model provider unavailable (HTTP \(status))" }
+    }
+
+    private func send(_ messages: [[String: Any]], mode: AutopilotMode?, target: Target) async throws -> [String: Any] {
         let tools = Agent.tools.filter { mode?.allows($0["name"] as? String ?? "") ?? true }
         let system: String
         switch mode {
@@ -618,7 +639,7 @@ final class Agent: @unchecked Sendable {
                 apiKey: apiKey, baseURL: Config.baseURL, model: model,
                 system: system, tools: tools, messages: messages)
         }
-        let json = try await post(request, api: api)
+        let json = try await post(request, api: api, target: target)
         switch api {
         case .anthropic:
             return json
@@ -629,7 +650,7 @@ final class Agent: @unchecked Sendable {
         }
     }
 
-    private func post(_ request: URLRequest, api: ProviderAPI) async throws -> [String: Any] {
+    private func post(_ request: URLRequest, api: ProviderAPI, target: Target) async throws -> [String: Any] {
         var lastMessage = "request failed"
         var retryDelay = 1.0
         for attempt in 0..<2 {
@@ -637,11 +658,9 @@ final class Agent: @unchecked Sendable {
             if attempt > 0 {
                 try await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
             }
+            try checkActive(target)
             // Count every request, including retries and follow-up turns within a single check.
-            if let remaining = callsLeft {
-                guard remaining > 0 else { throw MidasError(callLimit) }
-                callsLeft = remaining - 1
-            }
+            if watchBudget?.reserveRequest(at: Date()) == false { throw MidasError(callLimit) }
             let data: Data
             let response: URLResponse
             do {
@@ -657,6 +676,13 @@ final class Agent: @unchecked Sendable {
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             if status == 200 { return json }
+            // A server error body may echo submitted data. Don't show that in Recent.
+            if watchBudget != nil {
+                guard RetryPolicy.isRetryableStatus(status) else {
+                    throw MidasError("Model provider rejected the request (HTTP \(status)). Check Settings.")
+                }
+                if attempt > 0 { throw TemporaryProviderError(status: status) }
+            }
             let detail = Agent.errorDetail(json, data)
             if let rejected = ModelListParser.rejectedKeyMessage(status: status, detail: detail, api: api) {
                 lastMessage = rejected

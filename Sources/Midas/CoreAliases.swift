@@ -20,6 +20,7 @@ typealias SpokenChoice = MidasCore.SpokenChoice
 typealias LocalCommand = MidasCore.LocalCommand
 typealias RetryPolicy = MidasCore.RetryPolicy
 typealias AutopilotMode = MidasCore.AutopilotMode
+typealias WatchBudget = MidasCore.WatchBudget
 typealias WatchVerdict = MidasCore.WatchVerdict
 typealias WatchProgress = MidasCore.WatchProgress
 typealias WatchSummary = MidasCore.WatchSummary

@@ -17,6 +17,7 @@ final class AutopilotManager {
         let notch: WindowNotch
         let glow: AutopilotFrame
         let started: Date
+        let deadline: Date
         let task: Task<Void, Never>
         var status: String
     }
@@ -91,16 +92,19 @@ final class AutopilotManager {
         )
 
         let goal = request.goal
+        let started = Date()
+        let budget = WatchBudget(started: started, duration: Config.autopilotMaxSeconds,
+                                 requests: Config.autopilotMaxModelCalls)
         let screen = screenDescription(frame)
         let task = Task { @MainActor [weak self] in
-            let result = await agent.watch(target: target, request: request, screen: screen,
-                                           hooks: hooks, control: control)
+            let result = await agent.watch(target: target, request: request, budget: budget,
+                                           screen: screen, hooks: hooks, control: control)
             self?.end(id, result)
         }
 
         let session = Session(id: id, target: target, goal: goal, mode: request.mode,
                               agent: agent, notch: notch, glow: glow,
-                              started: Date(), task: task, status: "Watching")
+                              started: started, deadline: budget.deadline, task: task, status: "Watching")
         sessions.append(session)
         placed[id] = frame
         // The actions so far belong to the command that started it, which records them itself.
@@ -222,8 +226,8 @@ final class AutopilotManager {
         let slow = ticks % 20 == 0
         for session in sessions {
             // Also stop a request or a prompt still in flight when the deadline arrives.
-            if slow, Date().timeIntervalSince(session.started) >= Config.autopilotMaxSeconds {
-                end(session.id, "Stopped: reached the \(Int(Config.autopilotMaxSeconds / 60)) minute limit")
+            if slow, Date() >= session.deadline {
+                end(session.id, Agent.timeLimit)
                 continue
             }
             guard let place = WindowPicker.place(of: session.target.windowID), place.onScreen else {
