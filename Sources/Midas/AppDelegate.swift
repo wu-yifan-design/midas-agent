@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // The prompt layer: one question at a time, answered by click, key or voice.
     private enum PromptReply { case button(Int), spoken(String), dismissed }
     private struct PendingPrompt {
+        let id = UUID()
         let buttons: [String]
         /// For a question, the plain choices behind the numbered buttons.
         let options: [String]
@@ -550,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func log(command: String, app: String, outcome: String, message: String,
                      started: Date, steps: [[String: Any]], local: Bool, watchResult: Bool = false) {
-        let seconds = (Date().timeIntervalSince(started) * 10).rounded() / 10
+        let seconds = (Date().timeIntervalSince(started) * 1000).rounded() / 1000
         let record: [String: Any] = [
             "time": ActivityLog.timestamp(started),
             "app": app,
@@ -811,10 +812,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func endAnswering() {
-        guard answering else { return }
+        guard answering, let id = pending?.id else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.pending?.id == id else { return }
             let heard = await self.speech.stop()
+            guard self.pending?.id == id else { return }
             let text = heard.trimmingCharacters(in: .whitespacesAndNewlines)
             self.answering = false
             guard let waiting = self.pending else { return }
@@ -848,7 +850,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notch.edit("Answer Midas", over: axFrame(target.window) ?? target.frame) { [weak self] text in
             guard let self, self.state == .working else { return }
             self.armEscape()
-            guard self.pending != nil else { return }
+            guard self.pending != nil else {
+                self.notch.show(.working, status: "Working", over: target.frame, canStop: true)
+                return
+            }
             self.notch.show(.waiting, title: "Waiting for you", over: target.frame, canStop: true)
             if let text {
                 self.resolvePrompt(.spoken(text))
@@ -899,10 +904,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                width: current.width, height: current.height)
                 message = "Centered"
             case .minimize:
-                axSet(target.window, "AXMinimized", kCFBooleanTrue)
+                guard axSet(target.window, "AXMinimized", kCFBooleanTrue) else {
+                    throw MidasError("This window can't be minimized.")
+                }
                 return ("Minimized", nil)
             case .scroll(let direction):
-                _ = controller.scroll(nil, direction: direction, amount: 12, target)
+                let result = controller.scroll(nil, direction: direction, amount: 12, target, underPointer: true)
+                guard result == "ok" else { throw MidasError(result) }
                 return ("Scrolled \(direction)", nil)
             case .stopAutopilot:
                 return ("No auto-pilot on this window", nil)
@@ -910,6 +918,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             try Task.checkCancellation()
             let landed = controller.setFrame(frame, target)
+            if landed == current && frame != current { throw MidasError("The window didn't move or resize.") }
             return (message, landed)
         }
         return try await withTaskCancellationHandler {

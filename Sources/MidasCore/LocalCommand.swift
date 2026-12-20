@@ -39,7 +39,7 @@ public struct TextAlert: Equatable, Sendable {
         var text = command.trimmingCharacters(in: .whitespacesAndNewlines)
         if let last = text.last, ".!。！".contains(last) { text.removeLast() }
         let forms = [("notify me when ", " appears"), ("tell me when ", " appears"),
-                     ("alert me when ", " appears"), ("等出现", "提醒我"),
+                     ("alert me when ", " appears"), ("等出现", "就提醒我"), ("等出现", "提醒我"),
                      ("看到", "就提醒我"), ("出现", "时提醒我"), ("当", "出现时提醒我")]
         let lower = text.lowercased()
         guard let (start, end) = forms.first(where: { lower.hasPrefix($0.0) && lower.hasSuffix($0.1) }) else {
@@ -47,7 +47,7 @@ public struct TextAlert: Equatable, Sendable {
         }
         var value = text.dropFirst(start.count).dropLast(end.count)
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",，")))
-        for (left, right) in [("\"", "\""), ("“", "”"), ("「", "」"), ("‘", "’")] {
+        for (left, right) in [("\"", "\""), ("“", "”"), ("「", "」"), ("‘", "’"), ("'", "'")] {
             if value.hasPrefix(left), value.hasSuffix(right), value.count >= 2 {
                 value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
                 break

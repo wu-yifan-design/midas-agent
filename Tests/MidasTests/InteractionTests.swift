@@ -42,7 +42,8 @@ final class InteractionTests: XCTestCase {
     }
 
     func testTextAlertsKeepTheirLiteral() throws {
-        for text in ["等出现「Build failed」提醒我", "看到 Build failed 就提醒我。",
+        for text in ["等出现「Build failed」提醒我", "看到 Build failed 就提醒我。", "等出现「Build failed」就提醒我",
+                     "Notify me when ‘Build failed’ appears", "Notify me when 'Build failed' appears",
                      "Notify me when “Build failed” appears.", "Tell me when Build failed appears"] {
             let alert = try XCTUnwrap(TextAlert(text))
             XCTAssertEqual(alert.phrase, "Build failed")

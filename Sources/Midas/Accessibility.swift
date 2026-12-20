@@ -916,7 +916,7 @@ final class AXController: @unchecked Sendable {
         return "ok"
     }
 
-    func scroll(_ id: Int?, direction: String, amount: Int, _ target: Target) -> String {
+    func scroll(_ id: Int?, direction: String, amount: Int, _ target: Target, underPointer: Bool = false) -> String {
         let windowFrame = axFrame(target.window) ?? target.frame
         var point = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
         if let id {
@@ -933,16 +933,24 @@ final class AXController: @unchecked Sendable {
         case "right": horizontal = -lines
         default: return "error: direction must be up, down, left or right"
         }
-        // Scroll events go to whatever is under the cursor, so hop there and back.
+        // Local commands can act right where the user pointed. Never scroll another window
+        // if the cursor has moved away while waiting for an auto-pilot to give up its turn.
         let home = WindowPicker.cursor()
-        CGWarpMouseCursorPosition(point)
-        usleep(30_000)
+        if underPointer {
+            guard WindowPicker.underCursor(reusing: nil)?.windowID == target.windowID,
+                  windowFrame.contains(home) else { return "error: Point at the window to scroll." }
+        } else {
+            CGWarpMouseCursorPosition(point)
+            usleep(30_000)
+        }
         let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                             wheel1: vertical, wheel2: horizontal, wheel3: 0)
         event?.post(tap: .cghidEventTap)
-        usleep(120_000)
-        CGWarpMouseCursorPosition(home)
-        return "ok"
+        if !underPointer {
+            usleep(120_000)
+            CGWarpMouseCursorPosition(home)
+        }
+        return event == nil ? "error: Could not scroll." : "ok"
     }
 
     private func moveWindow(_ input: [String: Any], _ target: Target) -> String {
@@ -970,6 +978,8 @@ final class AXController: @unchecked Sendable {
         if let value = AXValueCreate(.cgPoint, &origin) { axSet(target.window, "AXPosition", value) }
         if let value = AXValueCreate(.cgSize, &size) { axSet(target.window, "AXSize", value) }
         if let value = AXValueCreate(.cgPoint, &origin) { axSet(target.window, "AXPosition", value) }
+        // Most apps apply the request synchronously. Keep the grace period for slower ones.
+        if let landed = axFrame(target.window), landed == frame { return landed }
         usleep(150_000)
         return axFrame(target.window) ?? frame
     }

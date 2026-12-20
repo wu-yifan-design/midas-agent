@@ -281,6 +281,7 @@ final class AutopilotManager {
                 session.notch.place(over: place.frame)
             }
             if slow {
+                session.glow.refreshVisibility()
                 session.notch.setCaption(caption(for: session))
                 // Raising the window puts it above its own frame and notch; put them back,
                 // frame first, because the notch is stacked on the frame.

@@ -56,3 +56,11 @@ records what Midas reported; this sheet records whether it was actually right.
 | 45 | Any watch | Stop it from the notch while a check is in flight | No late result or new menu dot. | |
 | 46 | Active watch | Add the app to Settings → excluded apps | Monitoring stops. No further model requests or actions. | |
 | 47 | Login form with dummy data | Ask to read the form including a secure field | No password value in the outline, direct reads, child text or result. | |
+| 48 | Fresh install without a key | Grant Accessibility, tap ⌃⌥Space over Finder and type “把这个窗口放左边” | Inline input, no mic, no provider request. Window moves and gold fades quickly. | |
+| 49 | TextEdit with Chinese input | Tap, compose a command, confirm a candidate, then Esc | Candidate selection never submits early. Esc dismisses the editor without acting. | |
+| 50 | Any | Hold to grant voice permissions, release, then hold again and say “往下滚一点” | No text field after a hold. Scroll stays under the pointer. Esc cancels a recording. | |
+| 51 | Foreground question with choices | Tap and type numbers, cancel with Esc and choose an option | Typing digits doesn't choose an option. Original choices work after cancellation. | |
+| 52 | Two TextEdit windows | “等出现「构建失败」提醒我”, approve, add the phrase to the other window, then the target | Only target matches. One result, no model request, no screenshot. | |
+| 53 | Window without useful AX events | “Notify me when ‘Build failed’ appears”, approve and change the visible text | Fallback check detects the phrase. Stopping removes the observer and timer. | |
+| 54 | Minimized or covered watch | Restore the window after a minute | Frame resumes. Check GPU and idle CPU in Instruments. | |
+| 55 | No Screen Recording permission | Run a command on an unreadable canvas, decline access, repeat | First foreground image request prompts. No prompt loop or background permission requests. | |
