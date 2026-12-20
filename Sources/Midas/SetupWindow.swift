@@ -25,7 +25,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
              detail: "Optional. For windows with no readable controls, Midas looks at a screenshot. Restart Midas after granting.",
              button: "Grant…"),
         Item(title: "Model API",
-             detail: "Not tested yet.",
+             detail: "Add a key for model tasks. Window shortcuts and text alerts work without one.",
              button: "Set up…"),
     ]
     private let connectionRow = 4
@@ -40,15 +40,23 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     private var speechWasAllowed = false
 
     private var window: NSWindow?
-    private var statusLabels: [NSTextField] = []
-    private var detailLabels: [NSTextField] = []
-    private var rowButtons: [NSButton] = []
+    private var statusLabels: [Int: NSTextField] = [:]
+    private var detailLabels: [Int: NSTextField] = [:]
     private var timer: Timer?
+    private var visibleRows: [Int] = []
 
-    func show() {
-        if window == nil { build() }
+    func show(compact: Bool = false) {
+        let rows = compact ? (Config.apiKey == nil ? [0, connectionRow] : [0]) : Array(items.indices)
+        if rows != visibleRows {
+            window?.delegate = nil
+            window?.close()
+            statusLabels = [:]
+            detailLabels = [:]
+            visibleRows = rows
+            build()
+        }
         refresh()
-        testConnection()
+        if !compact { testConnection() }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -73,7 +81,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         let headingHeight: CGFloat = 54
         let rowHeight: CGFloat = 58
         let footerHeight: CGFloat = 146
-        let height = headerHeight + headingHeight + CGFloat(items.count) * rowHeight + footerHeight
+        let height = headerHeight + headingHeight + CGFloat(visibleRows.count) * rowHeight + footerHeight
 
         // The site's stage: one near-black sheet from the title bar down, in dark appearance so
         // the standard buttons sit on it properly.
@@ -146,7 +154,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         rule(at: height - headerHeight)
 
         let heading = NSTextField(labelWithString:
-            "Hold \(Config.talkHotKey.title), point at a window, say what you want, release.")
+            "Point at a window. Tap \(Config.talkHotKey.title) to type or hold to talk.")
         // As large as the longest hotkey name allows on one line.
         heading.font = Brand.serif(20.5, weight: .medium)
         heading.allowsDefaultTighteningForTruncation = true
@@ -155,7 +163,8 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         content.addSubview(heading)
 
         var y = height - headerHeight - headingHeight
-        for (index, item) in items.enumerated() {
+        for index in visibleRows {
+            let item = items[index]
             y -= rowHeight
 
             let status = NSTextField(labelWithString: "○")
@@ -163,7 +172,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
             status.textColor = Brand.quiet
             status.frame = NSRect(x: margin, y: y + 23, width: 24, height: 24)
             content.addSubview(status)
-            statusLabels.append(status)
+            statusLabels[index] = status
 
             let title = NSTextField(labelWithString: item.title)
             title.font = Brand.sans(13, weight: .semibold)
@@ -176,23 +185,20 @@ final class SetupWindow: NSObject, NSWindowDelegate {
             detail.textColor = Brand.quiet
             detail.frame = NSRect(x: margin + 30, y: y, width: 392, height: 30)
             content.addSubview(detail)
-            detailLabels.append(detail)
+            detailLabels[index] = detail
 
             let button = NSButton(title: item.button, target: self, action: #selector(rowButton(_:)))
             button.tag = index
             button.frame = NSRect(x: width - margin - 92, y: y + 16, width: 96, height: 30)
             content.addSubview(button)
-            rowButtons.append(button)
 
             rule(at: y - 7)
         }
 
         let privacy = NSTextField(wrappingLabelWithString:
-            "What leaves this Mac: when you run a command, the visible text of the window you pointed at "
-            + "(and a screenshot, if it has no readable controls) is sent to the model provider you chose in Settings with your "
-            + "command. Speech is transcribed on this Mac when on-device recognition is available; "
-            + "otherwise Apple's servers transcribe it. Midas keeps a local activity log in "
-            + "~/Library/Logs/Midas and asks before risky actions such as delete, send or pay.")
+            "Model tasks send your command, window text and sometimes a screenshot to your provider. "
+            + "Voice may use Apple's servers if on-device recognition is unavailable. "
+            + "Midas keeps a local activity log. You can manage optional permissions in Setup.")
         privacy.font = Brand.sans(11)
         privacy.textColor = Brand.quiet
         privacy.frame = NSRect(x: margin, y: 54, width: width - 2 * margin, height: 72)
@@ -211,27 +217,20 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     // MARK: Status
 
     private func refresh() {
-        let states = [
-            AXIsProcessTrusted(),
-            SpeechListener.microphoneAllowed,
-            SpeechListener.speechAllowed,
-            Capture.hasPermission,
-        ]
-        for (index, granted) in states.enumerated() where index < statusLabels.count {
-            mark(index, granted)
-        }
-        if speechRow < detailLabels.count {
-            detailLabels[speechRow].stringValue = "Required for voice. " + speechStatus()
-        }
+        mark(0, AXIsProcessTrusted())
+        guard let speech = detailLabels[speechRow] else { return }
+        mark(1, SpeechListener.microphoneAllowed)
+        mark(2, SpeechListener.speechAllowed)
+        mark(3, Capture.hasPermission)
+        speech.stringValue = "Required for voice. " + speechStatus()
         let speechAllowed = SpeechListener.speechAllowed
         if speechAllowed && !speechWasAllowed { onSpeechAllowed() }
         speechWasAllowed = speechAllowed
     }
 
     private func mark(_ row: Int, _ ok: Bool) {
-        guard row < statusLabels.count else { return }
-        statusLabels[row].stringValue = ok ? "✓" : "○"
-        statusLabels[row].textColor = ok ? Gold.light : Brand.quiet
+        statusLabels[row]?.stringValue = ok ? "✓" : "○"
+        statusLabels[row]?.textColor = ok ? Gold.light : Brand.quiet
     }
 
     // MARK: Actions
@@ -278,15 +277,19 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     }
 
     private func testConnection() {
-        guard connectionRow < detailLabels.count else { return }
         let row = connectionRow
-        let apiKey = Config.apiKey
-        if apiKey != nil { detailLabels[row].stringValue = "Testing \(Config.baseURL)…" }
+        guard let label = detailLabels[row] else { return }
+        guard let apiKey = Config.apiKey else {
+            label.stringValue = items[row].detail
+            mark(row, false)
+            return
+        }
+        label.stringValue = "Testing \(Config.baseURL)…"
         let model = Config.model
         Task { @MainActor [weak self] in
             let health = await Agent.checkConnection(apiKey: apiKey, model: model)
-            guard let self, row < self.detailLabels.count else { return }
-            self.detailLabels[row].stringValue = health.message
+            guard let self, self.detailLabels[row] === label else { return }
+            label.stringValue = health.message
             self.mark(row, health.kind == .ready)
         }
     }

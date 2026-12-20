@@ -4,7 +4,7 @@ import Carbon
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private enum State { case idle, listening, working }
+    private enum State { case idle, typing, listening, working }
 
     private var state = State.idle
     private var statusItem: NSStatusItem!
@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let speech = SpeechListener()
     private let ax = AXController()
     private var hotKeys: [HotKey] = []
+    private var heldKey: Task<Void, Never>?
+    private var requestingVoice = false
     private var escapeKey: HotKey?
 
     // The prompt layer: one question at a time, answered by click, key or voice.
@@ -101,23 +103,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         speech.prepareModern()
         registerHotKeys()
 
-        let ready = AXIsProcessTrusted() && SpeechListener.microphoneAllowed && SpeechListener.speechAllowed
-        if !ready || !Config.setupDone { setup.show() }
+        if !AXIsProcessTrusted() || !Config.setupDone { setup.show(compact: true) }
     }
 
     private func registerHotKeys() {
+        cancelGesture()
         hotKeys = [] // release the old registrations first
         let preset = Config.talkHotKey
         let talk = HotKey(keyCode: preset.keyCode, modifiers: preset.modifiers,
-                          onDown: { [weak self] in self?.beginListening() },
-                          onUp: { [weak self] in self?.endListening() })
+                          onDown: { [weak self] in self?.keyDown() },
+                          onUp: { [weak self] in self?.keyUp() })
         let type = HotKey(keyCode: Config.typeKeyCode, modifiers: Config.typeModifiers,
                           onDown: { [weak self] in self?.typeCommand() })
         hotKeys = [talk, type].compactMap { $0 }
         if talk == nil {
             statusItem.button?.toolTip = "Midas could not register \(preset.title). Pick another hotkey in Settings."
         } else {
-            statusItem.button?.toolTip = "Midas: hold \(preset.title), point at a window, and talk"
+            statusItem.button?.toolTip = "Midas · \(preset.title) · Tap to type, hold to talk"
         }
     }
 
@@ -131,8 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(withTitle: "Midas \(Config.version)", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "Hold \(Config.talkHotKey.title): point at a window and talk", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "Press ⌃⌥T: type a command instead", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "\(Config.talkHotKey.title) · Tap to type, hold to talk", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "Esc: stop a running command", action: nil, keyEquivalent: "")
 
         if !recent.isEmpty {
@@ -186,13 +187,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Point + talk
 
+    private func keyDown() {
+        guard heldKey == nil, !notch.isEditing, !requestingVoice, !answering,
+              state == .idle || (state == .working && pending?.fromAutopilot == false) else { return }
+        heldKey = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+            self?.beginListening()
+        }
+    }
+
+    private func keyUp() {
+        guard let heldKey else { return }
+        let tapped = !holdStarted
+        heldKey.cancel()
+        self.heldKey = nil
+        holdStarted = false
+        if tapped { typeCommand() } else { endListening() }
+    }
+
+    private var holdStarted = false
+
+    private func cancelGesture() {
+        heldKey?.cancel()
+        heldKey = nil
+        holdStarted = false
+    }
+
     private func beginListening() {
-        if state == .working, let pending, !pending.fromAutopilot { return beginAnswering() }
-        guard state == .idle else { return }
-        guard AXIsProcessTrusted() else {
-            setup.show()
+        holdStarted = true
+        guard AXIsProcessTrusted() else { return setup.show(compact: true) }
+        if !SpeechListener.microphoneAllowed || !SpeechListener.speechAllowed {
+            requestingVoice = true
+            Task { @MainActor [weak self] in
+                let ready = await SpeechListener.authorizeVoice()
+                guard let self else { return }
+                self.requestingVoice = false
+                if ready {
+                    self.speech.prepareModern()
+                    self.speech.prewarm()
+                }
+                let hint = ready ? "Hold again to talk" : "Enable voice in Setup or tap to type"
+                if self.state == .idle {
+                    self.notch.show(.waiting, over: WindowPicker.underCursor(reusing: nil)?.frame)
+                    self.notch.finish(hint, mode: .waiting, after: 3)
+                } else if self.pending != nil { self.prompt.setHint(hint) }
+            }
             return
         }
+        if state == .working, let pending, !pending.fromAutopilot { return beginAnswering() }
+        guard state == .idle else { return }
         // Start from the window already under the cursor, and tell the recognizer which words
         // are on screen there (from the last time we looked at that app).
         target = WindowPicker.underCursor(reusing: nil)
@@ -204,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         state = .listening
-        Agent.warmUp()
+        armEscape()
         overlay.show(axFrame: target?.frame)
         refreshHints(for: target)
         notch.show(.listening, status: "Listening", over: target?.frame)
@@ -248,9 +291,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tracker?.invalidate()
         tracker = nil
         state = .working
-        Task { @MainActor [weak self] in
+        run = Task { @MainActor [weak self] in
             guard let self else { return }
             let text = await self.speech.stop()
+            if Task.isCancelled { return self.finish("Stopped", ok: false) }
             if text.isEmpty, let problem = self.speech.lastError {
                 self.finish(problem, ok: false)
             } else {
@@ -262,40 +306,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Type instead of talk
 
     private func typeCommand() {
+        guard !notch.isEditing, !answering, !requestingVoice else { return }
         if state == .working, let pending, !pending.isPermission, !pending.fromAutopilot { return typeAnswer() }
         guard state == .idle else { return }
-        guard AXIsProcessTrusted() else {
-            setup.show()
-            return
-        }
+        guard AXIsProcessTrusted() else { return setup.show(compact: true) }
         guard let found = WindowPicker.underCursor(reusing: nil) else { return }
         target = found
-        state = .working
+        state = .typing
         overlay.show(axFrame: found.frame)
-        notch.show(.waiting, title: "Type a command…", over: found.frame)
-
-        // Leave the hotkey callback before running a modal dialog.
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let alert = NSAlert()
-            alert.messageText = "Midas → \(found.appName)"
-            alert.informativeText = "What should happen in this window?"
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
-            alert.accessoryView = field
-            alert.addButton(withTitle: "Go")
-            alert.addButton(withTitle: "Cancel")
-            alert.window.initialFirstResponder = field
-            let previous = NSWorkspace.shared.frontmostApplication
-            NSApp.activate(ignoringOtherApps: true)
-            let response = alert.runModal()
-            if NSApp.isActive { previous?.activate(options: []) }
-            if response == .alertFirstButtonReturn {
-                self.execute(command: field.stringValue)
-            } else {
-                self.state = .idle
+        notch.edit("Ask Midas · \(found.appName)", over: found.frame) { [weak self] text in
+            guard let self, self.state == .typing else { return }
+            self.state = .idle
+            guard let text else {
                 self.overlay.hide()
                 self.notch.hide()
+                return
             }
+            self.execute(command: text)
         }
     }
 
@@ -316,7 +343,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Simple window commands run right here, with no model call.
         if let local = LocalCommand.match(command) {
-            overlay.flash()
             if case .stopAutopilot = local {
                 let message = stopAutopilot(on: target) ? "Auto-pilot stopped" : "No auto-pilot on this window"
                 log(command: command, app: target.appName, outcome: "ok", message: message,
@@ -337,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     self.log(command: command, app: target.appName, outcome: "ok", message: message,
                              started: started, steps: [], local: true)
-                    self.finish(message, ok: true)
+                    self.finish(message, ok: true, localMotion: true)
                 } catch {
                     let stopped = Task.isCancelled || error is CancellationError
                     let message = stopped ? "Stopped" : error.localizedDescription
@@ -442,12 +468,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.conversations.removeAll { $0.agent === runner }
                 self.autopilots.start(request, agent: runner, target: target)
             }
-            self.finish(message, ok: ok)
+            self.finish(message, ok: ok, brief: runner.autopilotRequest != nil || runner.simpleSuccess)
         }
     }
 
     /// The stop button and "Stop Everything": ends the current command at once.
     private func stopCurrentRun() {
+        cancelGesture()
+        notch.cancelEditing()
+        if state == .listening {
+            tracker?.invalidate()
+            tracker = nil
+            speech.cancel()
+            return finish("Stopped", ok: true, brief: true)
+        }
         if let waiting = pending, !waiting.fromAutopilot { resolvePrompt(.dismissed) }
         run?.cancel()
     }
@@ -465,7 +499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func finish(_ message: String, ok: Bool) {
+    private func finish(_ message: String, ok: Bool, localMotion: Bool = false, brief: Bool = false) {
+        cancelGesture()
         if let waiting = pending, !waiting.fromAutopilot {
             pending = nil
             promptKeys = []
@@ -482,8 +517,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         run = nil
         state = .idle
         overlay.setPulse(false)
+        if localMotion {
+            notch.hide()
+            overlay.flash()
+            overlay.hide(after: 0.18)
+            return
+        }
         let short = message.count > 240 ? String(message.prefix(240)) + "…" : message
-        let linger = ok ? min(8, 2.5 + Double(short.count) / 40) : 4
+        let linger = ok ? (brief ? 1.1 : min(8, 2.5 + Double(short.count) / 40)) : 4
         notch.finish(short, mode: ok ? .done : .problem, after: linger)
         overlay.hide(after: linger)
     }
@@ -537,9 +578,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if isPermission {
             hint = "Return allows · Esc skips · or hold \(hotKey) and say yes, no or always"
         } else if buttons.isEmpty {
-            hint = "Hold \(hotKey) and answer · ⌃⌥T to type · Esc to dismiss"
+            hint = "Tap \(hotKey) to type · hold to talk · Esc to dismiss"
         } else {
-            hint = "Press a number · hold \(hotKey) and answer · ⌃⌥T to type · Esc to dismiss"
+            hint = "Press a number · tap \(hotKey) to type · hold to talk · Esc to dismiss"
         }
         prompt.show(title: title, message: message, buttons: buttons, hint: hint,
                     over: axFrame(target.window) ?? target.frame)
@@ -569,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func armEscape() {
+        guard escapeKey == nil else { return }
         escapeKey = HotKey(keyCode: kVK_Escape, modifiers: 0, onDown: { [weak self] in self?.escapePressed() })
     }
 
@@ -579,6 +621,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         promptKeys = []
         prompt.hide()
         if !waiting.fromAutopilot {
+            cancelGesture()
+            notch.cancelEditing()
+            if answering {
+                speech.cancel()
+                answering = false
+            }
             overlay.setPulse(true)
             notch.setMode(.working)
             notch.setStatus("Working")
@@ -591,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let waiting = pending, !waiting.fromAutopilot {
             resolvePrompt(.dismissed)
         } else {
-            run?.cancel()
+            stopCurrentRun()
         }
     }
 
@@ -694,7 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Gathers the words visible in a window in the background and remembers them per app,
     /// so speech recognition can favour them.
     private func refreshHints(for target: Target?) {
-        guard let target else { return }
+        guard let target, !Safety.isExcluded(target) else { return }
         Task.detached(priority: .utility) { [weak self] in
             let words = AXController().vocabulary(target)
             await MainActor.run { [weak self] in
@@ -772,40 +820,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    /// ⌃⌥T while a question is showing: type the answer instead of saying it.
+    /// Let the field handle Return, numbers and Esc while typing a free-form answer.
     private func typeAnswer() {
-        guard let waiting = pending, !waiting.isPermission, let target else { return }
-        let question = prompt.message
-        let buttonCount = waiting.buttons.count
-        // Our global Return / digit / Esc keys would swallow typing in the dialog.
+        guard let waiting = pending, !waiting.isPermission, !waiting.fromAutopilot, let target else { return }
         promptKeys = []
         escapeKey = nil
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let alert = NSAlert()
-            alert.messageText = "Answer Midas"
-            alert.informativeText = question
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
-            alert.accessoryView = field
-            alert.addButton(withTitle: "Answer")
-            alert.addButton(withTitle: "Back")
-            alert.window.initialFirstResponder = field
-            NSApp.activate(ignoringOtherApps: true)
-            let answered = alert.runModal() == .alertFirstButtonReturn
-            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            // Give keyboard focus back to the app being driven before the run continues.
-            let controller = self.ax
-            await Task.detached(priority: .userInitiated) {
-                controller.activate(target)
-            }.value
-            guard self.state == .working else { return }
+        notch.edit("Answer Midas", over: axFrame(target.window) ?? target.frame) { [weak self] text in
+            guard let self, self.state == .working else { return }
             self.armEscape()
-            if answered, !text.isEmpty {
+            guard self.pending != nil else { return }
+            self.notch.show(.waiting, title: "Waiting for you", over: target.frame, canStop: true)
+            if let text {
                 self.resolvePrompt(.spoken(text))
-            } else if self.pending != nil {
-                self.armPromptKeys(count: buttonCount)
+            } else {
+                self.armPromptKeys(count: waiting.buttons.count)
             }
         }
     }

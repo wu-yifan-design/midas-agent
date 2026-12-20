@@ -15,6 +15,7 @@ public enum LocalCommand: Equatable, Sendable {
     ]
 
     public static func match(_ transcript: String) -> LocalCommand? {
+        if let command = chinese(transcript) { return command }
         let cleaned = transcript.lowercased().map { character -> Character in
             (character.isLetter || character.isNumber) ? character : " "
         }
@@ -51,5 +52,35 @@ public enum LocalCommand: Equatable, Sendable {
         if only(["maximize", "maximise", "full", "fullscreen"]) { return .fill }
         if said.contains("fill"), said.contains("screen"), said.isSubset(of: filler) { return .fill }
         return nil
+    }
+
+    /// Only match a complete request. Modifiers like “不要” and follow-up clauses must survive.
+    private static func chinese(_ text: String) -> LocalCommand? {
+        var phrase = text.filter { !$0.isWhitespace }
+        if let last = phrase.last, "。！.!".contains(last) { phrase.removeLast() }
+        for prefix in ["请帮我", "请", "帮我"] where phrase.hasPrefix(prefix) {
+            phrase.removeFirst(prefix.count)
+            break
+        }
+        switch phrase {
+        case "停止监控", "停止监看", "停止观察", "停止自动驾驶", "取消监控", "停止监听": return .stopAutopilot
+        case "向下滚动", "向下滚", "往下滚动", "往下滚", "往下滚一点", "往下滚动一点", "向下滚一点": return .scroll("down")
+        case "向上滚动", "向上滚", "往上滚动", "往上滚", "往上滚一点", "往上滚动一点", "向上滚一点": return .scroll("up")
+        default: break
+        }
+        for prefix in ["把这个窗口", "将这个窗口", "把窗口", "将窗口", "这个窗口", "窗口"] where phrase.hasPrefix(prefix) {
+            phrase.removeFirst(prefix.count)
+            break
+        }
+        switch phrase {
+        case "最大化", "最大化窗口", "铺满屏幕", "填满屏幕", "放大到全屏": return .fill
+        case "最小化", "最小化窗口": return .minimize
+        case "居中", "居中显示", "放中间", "移到中间": return .center
+        case "左半屏", "左半边", "放左边", "放到左边", "移到左边", "移到左半屏": return .left
+        case "右半屏", "右半边", "放右边", "放到右边", "移到右边", "移到右半屏": return .right
+        case "上半屏", "上半边", "放上面", "移到上半屏": return .top
+        case "下半屏", "下半边", "放下面", "移到下半屏": return .bottom
+        default: return nil
+        }
     }
 }

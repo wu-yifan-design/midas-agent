@@ -46,6 +46,7 @@ final class Agent: @unchecked Sendable {
     private var shot: Capture.Shot?
     private var watchBudget: WatchBudget?
     private var attemptedAction = false
+    private(set) var simpleSuccess = false
     /// Tool calls made since the latest command started, for the activity log.
     /// Read from the main thread while a run may still be adding to it, hence the lock.
     var steps: [[String: Any]] { stepsLock.withLock { stepLog } }
@@ -170,6 +171,7 @@ final class Agent: @unchecked Sendable {
         let isFollowUp = continuing && resumable && !messages.isEmpty
         resumable = false
         autopilotRequest = nil
+        simpleSuccess = false
         stepsLock.withLock { stepLog = [] }
         // Reading a window or setting up a watch should leave the user's current app in front.
         ax.attach(target)
@@ -185,12 +187,20 @@ final class Agent: @unchecked Sendable {
         }
         if ax.lastCount < 10 {
             // Almost nothing readable: give the model eyes straight away.
+            if ax.lastSignature == nil { await Capture.requestIfNeeded() }
+            try Task.checkCancellation()
             opening.append(contentsOf: await screenshotBlocks(target))
         }
         messages.append(["role": "user", "content": opening])
 
         let reply = try await converse(target: target, hooks: hooks)
         try Task.checkCancellation()
+        let actions = steps.filter { Self.acting.contains($0["tool"] as? String ?? "") }
+        if actions.count == 1, let step = actions.first,
+           ["click", "type_text", "set_value"].contains(step["tool"] as? String ?? ""),
+           (step["result"] as? String)?.hasPrefix("ok") == true, reply.count <= 40 {
+            simpleSuccess = true
+        }
         resumable = !messages.isEmpty
         return reply
     }
@@ -287,6 +297,8 @@ final class Agent: @unchecked Sendable {
                         let stopped = await hooks.stopAutopilot()
                         output = stopped ? "Auto-pilot stopped." : "No auto-pilot was running on this window."
                     case "screenshot":
+                        if !background { await Capture.requestIfNeeded() }
+                        try Task.checkCancellation()
                         do {
                             let fresh = try await Capture.window(target)
                             shot = fresh
@@ -693,16 +705,6 @@ final class Agent: @unchecked Sendable {
             retryDelay = RetryPolicy.delay(retryAfterHeader: http?.value(forHTTPHeaderField: "Retry-After"))
         }
         throw MidasError("Model API: \(lastMessage)")
-    }
-
-    /// Opens the connection to the API while the user is still talking,
-    /// so the first real request skips the TLS handshake.
-    static func warmUp() {
-        guard let url = URL(string: Config.baseURL) else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "HEAD"
-        request.timeoutInterval = 5
-        URLSession.shared.dataTask(with: request).resume()
     }
 
     /// Request for Anthropic or an Anthropic-compatible endpoint. Compatible proxies such as LiteLLM

@@ -5,6 +5,10 @@ import QuartzCore
 /// level down so that it clears the menu bar, which pulls a frame drawn around a window off that
 /// window whenever the window sits right under the menu bar.
 final class OverlayPanel: NSPanel {
+    // Only the inline editor opts in. A passive notch or frame must never take key input.
+    var acceptsTyping = false
+    override var canBecomeKey: Bool { acceptsTyping }
+
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
     }

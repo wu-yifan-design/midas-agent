@@ -54,6 +54,18 @@ final class SpeechListener {
         SFSpeechRecognizer.requestAuthorization { _ in }
     }
 
+    @MainActor
+    static func authorizeVoice() async -> Bool {
+        if microphoneUndecided { _ = await AVCaptureDevice.requestAccess(for: .audio) }
+        guard microphoneAllowed else { return false }
+        if speechUndecided {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                SFSpeechRecognizer.requestAuthorization { _ in done.resume() }
+            }
+        }
+        return speechAllowed
+    }
+
     // MARK: Engines
 
     /// One line for the Setup window saying which engine is in use.
@@ -70,7 +82,7 @@ final class SpeechListener {
     /// Gets the new engine ready in the background: model download if needed, then warm-up.
     /// Call at launch and whenever the speech language changes.
     func prepareModern() {
-        guard !Config.classicSpeech else { return }
+        guard Self.microphoneAllowed, Self.speechAllowed, !Config.classicSpeech else { return }
         guard #available(macOS 26.0, *) else { return }
         let modern = (modernBox as? ModernTranscriber) ?? ModernTranscriber()
         modernBox = modern

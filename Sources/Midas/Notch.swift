@@ -5,9 +5,9 @@ import QuartzCore
 /// the camera housing hangs from a MacBook's screen. Its one row keeps what was asked on the left
 /// and what is happening right now on the right, with the stop button at the end. It unfolds a
 /// panel (the whole request, the current action, a step count) when the pointer rests on it, and
-/// turns to gold when the command is done. It never takes focus from the app underneath.
+/// turns to gold when the command is done. Only explicit text entry takes keyboard focus.
 @MainActor
-final class WindowNotch: NSObject {
+final class WindowNotch: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     enum Mode {
         /// The hotkey is held and Midas is hearing a command.
         case listening
@@ -36,6 +36,9 @@ final class WindowNotch: NSObject {
     private let counterLabel = NSTextField(labelWithString: "")
     private let captionLabel = NSTextField(labelWithString: "")
     private let stopButton = NSButton()
+    private let input = NSTextField()
+    private var onInput: ((String?) -> Void)?
+    var isEditing: Bool { onInput != nil }
 
     private var configured = false
     private var mode = Mode.waiting
@@ -76,6 +79,50 @@ final class WindowNotch: NSObject {
     private let expandedWidth: CGFloat = 400
     /// How far below the window's top edge the lock-in wave starts: the middle of the notch.
     static let waveOriginDepth: CGFloat = 21
+
+    /// A nonactivating panel can accept text without switching the frontmost application.
+    func edit(_ placeholder: String, over frame: CGRect, completion: @escaping (String?) -> Void) {
+        guard !isEditing else { return }
+        configureOnce()
+        onInput = completion
+        input.stringValue = ""
+        input.placeholderString = placeholder
+        input.isHidden = false
+        panel.acceptsTyping = true
+        panel.becomesKeyOnlyIfNeeded = false
+        show(.waiting, status: "↵", over: frame)
+        panel.makeKeyAndOrderFront(nil)
+        guard panel.makeFirstResponder(input) else { return cancelEditing() }
+    }
+
+    func cancelEditing() { endInput(nil) }
+
+    private func endInput(_ text: String?) {
+        guard let completion = onInput else { return }
+        onInput = nil
+        panel.makeFirstResponder(nil)
+        panel.orderOut(nil)
+        panel.acceptsTyping = false
+        panel.becomesKeyOnlyIfNeeded = true
+        input.stringValue = ""
+        input.isHidden = true
+        completion(text)
+    }
+
+    func windowDidResignKey(_ notification: Notification) { cancelEditing() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard isEditing, !textView.hasMarkedText() else { return false }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            let value = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            endInput(value.isEmpty ? nil : value)
+        case #selector(NSResponder.cancelOperation(_:)):
+            cancelEditing()
+        default: return false
+        }
+        return true
+    }
 
     /// Shows the notch on a window. `axFrame` is the window's frame in top-left screen coordinates;
     /// nil hangs the notch from the top of the main screen instead.
@@ -270,6 +317,18 @@ final class WindowNotch: NSObject {
         panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
         panel.appearance = NSAppearance(named: .darkAqua)
+        panel.delegate = self
+        input.delegate = self
+        input.isHidden = true
+        input.isBordered = false
+        input.drawsBackground = false
+        input.focusRingType = .none
+        input.font = Self.textFont
+        input.textColor = .white
+        input.cell?.usesSingleLineMode = true
+        input.cell?.isScrollable = true
+        input.setAccessibilityLabel("Midas command or answer")
+        content.stage.addSubview(input)
 
         // Only "entered" is taken from the tracking area. Leaving is decided by where the pointer
         // is (see `checkHover`), because enter and exit events arrive in bursts while the panel
@@ -419,6 +478,10 @@ final class WindowNotch: NSObject {
         if !showPanel { widest = max(widest, folded) }
         var bodyWidth = max(folded, min(widest, max(150, limit)))
         if showPanel { bodyWidth = max(bodyWidth, expandedWidth) }
+        if isEditing {
+            bodyWidth = min(480, max(240, window.width - 32))
+            input.frame = NSRect(x: leading, y: 10, width: bodyWidth - chrome - 34, height: 23)
+        }
 
         // The stage is flipped: y runs down from the window's top edge.
         glyph.frame = NSRect(x: padX, y: (row - glyphSize) / 2, width: glyphSize, height: glyphSize)
@@ -426,7 +489,7 @@ final class WindowNotch: NSObject {
                                   width: titleWidth, height: textHeight)
         // Alone, the status sits where the title would. Otherwise it keeps to the right-hand end,
         // so the title does not move when it changes.
-        let statusX = titleNatural > 0 ? bodyWidth - trailing - statusWidth : leading
+        let statusX = titleNatural > 0 || isEditing ? bodyWidth - trailing - statusWidth : leading
         statusLabel.frame = NSRect(x: statusX, y: (row - 19) / 2 - 0.5, width: statusWidth, height: 19)
         stopButton.imagePosition = showPanel ? .imageLeading : .imageOnly
         stopButton.frame = NSRect(x: bodyWidth - 12 - stopWidth, y: (row - buttonHeight) / 2,
