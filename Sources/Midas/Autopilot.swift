@@ -13,7 +13,8 @@ final class AutopilotManager {
         let target: Target
         let goal: String
         let mode: AutopilotMode
-        let agent: Agent
+        let agent: Agent?
+        let activity: WindowActivity
         let notch: WindowNotch
         let glow: AutopilotFrame
         let started: Date
@@ -40,7 +41,7 @@ final class AutopilotManager {
     var onChange: () -> Void = {}
     var dismissPrompt: () -> Void = {}
     /// An auto-pilot ended: goal, app name, result, start time, actions taken.
-    var onFinished: (String, String, String, Date, [[String: Any]]) -> Void = { _, _, _, _, _ in }
+    var onFinished: (Session, String) -> Void = { _, _ in }
 
     /// An auto-pilot finished one look at its window and did something: goal, app name, and the
     /// actions of that look alone. Recorded as it happens, because the full record is only written
@@ -53,6 +54,15 @@ final class AutopilotManager {
     var isActing: Bool { actingID != nil }
 
     func start(_ request: AutopilotRequest, agent: Agent, target: Target) {
+        start(request, agent: agent, alert: nil, target: target)
+    }
+
+    func start(_ alert: TextAlert, target: Target) {
+        let request = AutopilotRequest(goal: "Find “\(alert.phrase)”", mode: .watch, interval: 5)
+        start(request, agent: nil, alert: alert, target: target)
+    }
+
+    private func start(_ request: AutopilotRequest, agent: Agent?, alert: TextAlert?, target: Target) {
         stop(window: target.window, reason: "Replaced by a new auto-pilot")
         if sessions.count >= Config.maxAutopilots, let oldest = sessions.first {
             end(oldest.id, "Stopped: too many auto-pilots at once")
@@ -96,28 +106,55 @@ final class AutopilotManager {
         let budget = WatchBudget(started: started, duration: Config.autopilotMaxSeconds,
                                  requests: Config.autopilotMaxModelCalls)
         let screen = screenDescription(frame)
+        let activity = WindowActivity(target: target, interval: request.interval)
         let task = Task { @MainActor [weak self] in
-            let result = await agent.watch(target: target, request: request, budget: budget,
+            let result: String
+            if let alert {
+                result = await Self.watchText(alert, target: target, updates: activity.updates, deadline: budget.deadline)
+            } else if let agent {
+                result = await agent.watch(target: target, request: request, budget: budget, updates: activity.updates,
                                            screen: screen, hooks: hooks, control: control)
+            } else { return }
             self?.end(id, result)
         }
 
         let session = Session(id: id, target: target, goal: goal, mode: request.mode,
-                              agent: agent, notch: notch, glow: glow,
+                              agent: agent, activity: activity, notch: notch, glow: glow,
                               started: started, deadline: budget.deadline, task: task, status: "Watching")
         sessions.append(session)
         placed[id] = frame
         // The actions so far belong to the command that started it, which records them itself.
-        reported[id] = agent.steps.count
+        reported[id] = agent?.steps.count
         // The frame goes just above the window and the notch just above the frame. Both stacked
         // on the window itself would leave the notch underneath, since each lands directly on it.
         glow.show(over: frame, above: target.windowID)
-        notch.show(.watching, title: request.mode == .watch ? "Read only" : "Auto-pilot",
+        let title = alert != nil ? "On device" : (request.mode == .watch ? "Read only" : "Auto-pilot")
+        notch.show(.watching, title: title,
                    status: session.status, context: goal,
                    caption: caption(for: session), over: frame, floating: false, above: glow.windowNumber,
                    canStop: true, emphasized: true)
         startTicker()
         onChange()
+    }
+
+    /// Run AX reads away from AppKit, with no provider credentials or screenshot fallback.
+    private nonisolated static func watchText(_ alert: TextAlert, target: Target,
+                                              updates: AsyncStream<Void>, deadline: Date) async -> String {
+        let ax = AXController()
+        var unreadable = 0
+        for await _ in updates {
+            if Task.isCancelled { break }
+            if Date() >= deadline { return Agent.timeLimit }
+            if Safety.isExcluded(target) { return "Stopped: this app is excluded" }
+            guard let found = ax.contains(alert, in: target) else {
+                unreadable += 1
+                if unreadable >= 3 { return "Stopped: window closed or unreadable" }
+                continue
+            }
+            unreadable = 0
+            if found { return "Done: Found “\(alert.phrase)”" }
+        }
+        return "Stopped"
     }
 
     /// Stops the auto-pilot on a window. Returns false when there was none.
@@ -140,12 +177,13 @@ final class AutopilotManager {
         placed[id] = nil
         reported[id] = nil
         session.task.cancel()
+        session.activity.stop()
         // A different watch may finish while the acting pilot is waiting for consent.
         // Keep the exclusive turn until its task unwinds and gives focus back.
         if actingID == id { dismissPrompt() }
         session.glow.finish()
         session.notch.finish(result, mode: result.hasPrefix("Done") ? .done : .waiting)
-        onFinished(session.goal, session.target.appName, result, session.started, session.agent.steps)
+        onFinished(session, result)
         if sessions.isEmpty {
             ticker?.invalidate()
             ticker = nil
@@ -169,7 +207,7 @@ final class AutopilotManager {
             showActing(id, false)
         }
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        let steps = session.agent.steps
+        guard let steps = session.agent?.steps else { return }
         let seen = reported[id] ?? 0
         reported[id] = steps.count
         // The agent drops its oldest actions past a limit, so the count can fall behind.

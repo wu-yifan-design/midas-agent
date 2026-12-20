@@ -1,5 +1,68 @@
 import Foundation
 
+/// A press has exactly one outcome. Ignore key repeats and late releases after Esc.
+public struct CommandGesture: Sendable {
+    public enum Release: Equatable { case type, stopListening }
+    private enum Phase { case idle, pressed, holding }
+    private var phase = Phase.idle
+
+    public init() {}
+
+    public mutating func press() -> Bool {
+        guard phase == .idle else { return false }
+        phase = .pressed
+        return true
+    }
+
+    public mutating func hold() -> Bool {
+        guard phase == .pressed else { return false }
+        phase = .holding
+        return true
+    }
+
+    public mutating func release() -> Release? {
+        defer { phase = .idle }
+        switch phase {
+        case .idle: return nil
+        case .pressed: return .type
+        case .holding: return .stopListening
+        }
+    }
+}
+
+/// A literal alert has no action or completion clause. Complex requests go to the
+/// normal agent instead of silently turning into a substring search.
+public struct TextAlert: Equatable, Sendable {
+    public let phrase: String
+
+    public init?(_ command: String) {
+        var text = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = text.last, ".!。！".contains(last) { text.removeLast() }
+        let forms = [("notify me when ", " appears"), ("tell me when ", " appears"),
+                     ("alert me when ", " appears"), ("等出现", "提醒我"),
+                     ("看到", "就提醒我"), ("出现", "时提醒我"), ("当", "出现时提醒我")]
+        let lower = text.lowercased()
+        guard let (start, end) = forms.first(where: { lower.hasPrefix($0.0) && lower.hasSuffix($0.1) }) else {
+            return nil
+        }
+        var value = text.dropFirst(start.count).dropLast(end.count)
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",，")))
+        for (left, right) in [("\"", "\""), ("“", "”"), ("「", "」"), ("‘", "’")] {
+            if value.hasPrefix(left), value.hasSuffix(right), value.count >= 2 {
+                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        guard (1...80).contains(value.count),
+              value.rangeOfCharacter(from: CharacterSet(charactersIn: "\"“”「」‘’，,;；\n\r")) == nil else { return nil }
+        phrase = value
+    }
+
+    public func matches(_ text: String) -> Bool {
+        text.range(of: phrase, options: .caseInsensitive) != nil
+    }
+}
+
 /// Commands simple enough to run instantly on this Mac, without a model call.
 /// Matching is deliberately strict: every word must be either filler or part of the command,
 /// so "put the left column in bold" still goes to the model.
@@ -63,7 +126,7 @@ public enum LocalCommand: Equatable, Sendable {
             break
         }
         switch phrase {
-        case "停止监控", "停止监看", "停止观察", "停止自动驾驶", "取消监控", "停止监听": return .stopAutopilot
+        case "停止监控", "停止监看", "停止观察", "停止自动驾驶", "取消监控", "停止监听", "停止提醒": return .stopAutopilot
         case "向下滚动", "向下滚", "往下滚动", "往下滚", "往下滚一点", "往下滚动一点", "向下滚一点": return .scroll("down")
         case "向上滚动", "向上滚", "往上滚动", "往上滚", "往上滚一点", "往上滚动一点", "向上滚一点": return .scroll("up")
         default: break

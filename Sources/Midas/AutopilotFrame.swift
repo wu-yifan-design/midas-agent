@@ -116,7 +116,10 @@ final class AutopilotGlowView: MTKView {
     static let radius: CGFloat = 12
 
     var acting = false {
-        didSet { if isPaused { needsDisplay = true } }
+        didSet {
+            preferredFramesPerSecond = acting ? 30 : 10
+            if isPaused { needsDisplay = true }
+        }
     }
 
     private var pipeline: MTLRenderPipelineState?
@@ -152,7 +155,7 @@ final class AutopilotGlowView: MTKView {
         clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         layer?.isOpaque = false
         // A slow pulse does not need more, and an auto-pilot can run for half an hour.
-        preferredFramesPerSecond = 30
+        preferredFramesPerSecond = 10
         isPaused = true
         return true
     }

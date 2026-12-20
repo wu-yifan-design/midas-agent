@@ -189,6 +189,7 @@ final class AXController: @unchecked Sendable {
         /// True for the window's own text and controls; false for the window itself, its
         /// title-bar buttons and bare containers.
         let content: Bool
+        let matchesAlert: Bool
     }
 
     /// How one element reads in the outline, before its id is attached.
@@ -290,6 +291,14 @@ final class AXController: @unchecked Sendable {
     func signature(_ target: Target) -> Int? {
         // Polls never expose ids to the model. Avoid retaining every transient row in a live log.
         signature(build(target, assignIDs: false))
+    }
+
+    /// Search actual labels and values before outline truncation. Never search generated
+    /// element ids, control roles, the Midas UI, or screenshots.
+    func contains(_ alert: TextAlert, in target: Target) -> Bool? {
+        let entries = build(target, assignIDs: false, alert: alert)
+        if entries.contains(where: { $0.matchesAlert }) { return true }
+        return isHollow(entries) ? nil : false
     }
 
     private func signature(_ entries: [Entry]) -> Int? {
@@ -429,15 +438,15 @@ final class AXController: @unchecked Sendable {
         entries.count < 8 && !entries.contains { $0.content }
     }
 
-    private func build(_ target: Target, assignIDs: Bool = true) -> [Entry] {
+    private func build(_ target: Target, assignIDs: Bool = true, alert: TextAlert? = nil) -> [Entry] {
         var entries: [Entry] = []
         let clip = axFrame(target.window) ?? target.frame
-        walk(target.window, depth: 0, indent: 0, clip: clip, assignIDs: assignIDs, entries: &entries)
+        walk(target.window, depth: 0, indent: 0, clip: clip, assignIDs: assignIDs, alert: alert, entries: &entries)
         return entries
     }
 
     private func walk(_ element: AXUIElement, depth: Int, indent: Int, clip: CGRect, assignIDs: Bool,
-                      entries: inout [Entry]) {
+                      alert: TextAlert?, entries: inout [Entry]) {
         guard entries.count < Config.maxNodes, depth < 40 else { return }
         let node = fetch(element)
 
@@ -454,12 +463,15 @@ final class AXController: @unchecked Sendable {
             let elementID = assignIDs ? id(for: element) : 0
             let content = summary.isText
                 || (Self.actionable.contains(node.role) && !Self.titleBarButtons.contains(node.subrole))
-            entries.append(Entry(id: elementID, indent: indent, text: line(elementID, summary),
-                                 identity: identity(summary), content: content))
+            let matched = alert.map { $0.matches(summary.label) || $0.matches(summary.value) } ?? false
+            entries.append(Entry(id: elementID, indent: indent, text: alert == nil ? line(elementID, summary) : "",
+                                 identity: assignIDs ? identity(summary) : "", content: content, matchesAlert: matched))
             childIndent += 1
         }
         for child in node.children {
-            walk(child, depth: depth + 1, indent: childIndent, clip: clip, assignIDs: assignIDs, entries: &entries)
+            if entries.last?.matchesAlert == true { return }
+            walk(child, depth: depth + 1, indent: childIndent, clip: clip,
+                 assignIDs: assignIDs, alert: alert, entries: &entries)
         }
     }
 

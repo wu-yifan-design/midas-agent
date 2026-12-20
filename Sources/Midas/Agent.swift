@@ -375,22 +375,21 @@ final class Agent: @unchecked Sendable {
     }
 
     /// Evaluate once on approval, then only on changes to the accessibility outline.
-    func watch(target: Target, request: AutopilotRequest, budget: WatchBudget, screen: String,
+    func watch(target: Target, request: AutopilotRequest, budget: WatchBudget, updates: AsyncStream<Void>, screen: String,
                hooks: AgentHooks, control: WatchControl) async -> String {
         watchBudget = budget
         var progress = WatchProgress(interval: request.interval)
         var missing = 0
         var unreadable = 0
         var nextWake = Date.distantPast
-        var first = true
         ax.attach(target)
 
-        while !Task.isCancelled {
-            if !first {
-                try? await Task.sleep(nanoseconds: UInt64(request.interval * 1_000_000_000))
-                if Task.isCancelled { break }
+        for await _ in updates {
+            let pause = min(60, nextWake.timeIntervalSinceNow)
+            if pause > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
             }
-            first = false
+            if Task.isCancelled { break }
             if Date() >= budget.deadline { return Self.timeLimit }
             if Safety.isExcluded(target) { return "Stopped: this app is excluded" }
             guard axFrame(target.window) != nil else {
@@ -400,7 +399,6 @@ final class Agent: @unchecked Sendable {
             }
             missing = 0
 
-            guard Date() >= nextWake else { continue }
             let seen = ax.signature(target)
             unreadable = seen == nil ? unreadable + 1 : 0
             if unreadable >= 3 { return "Stopped: no readable window content to monitor" }

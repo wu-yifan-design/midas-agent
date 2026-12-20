@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let ax = AXController()
     private var hotKeys: [HotKey] = []
     private var heldKey: Task<Void, Never>?
+    private var gesture = CommandGesture()
     private var requestingVoice = false
     private var escapeKey: HotKey?
 
@@ -148,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         for pilot in autopilots?.sessions ?? [] {
             let goal = pilot.goal.count > 44 ? String(pilot.goal.prefix(44)) + "…" : pilot.goal
-            let mode = pilot.mode == .watch ? "Watch only" : "Watch & act"
+            let mode = pilot.agent == nil ? "On device" : (pilot.mode == .watch ? "Watch only" : "Watch & act")
             menu.addItem(withTitle: "✦ \(pilot.target.appName) · \(mode) · \(goal)", action: nil, keyEquivalent: "")
         }
         addItem(to: menu, "Stop Everything", #selector(stopEverything))
@@ -188,33 +189,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Point + talk
 
     private func keyDown() {
-        guard heldKey == nil, !notch.isEditing, !requestingVoice, !answering,
-              state == .idle || (state == .working && pending?.fromAutopilot == false) else { return }
+        guard !notch.isEditing, !requestingVoice, !answering,
+              state == .idle || (state == .working && pending?.fromAutopilot == false),
+              gesture.press() else { return }
         heldKey = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
-            self?.beginListening()
+            guard let self, self.gesture.hold() else { return }
+            self.beginListening()
         }
     }
 
     private func keyUp() {
-        guard let heldKey else { return }
-        let tapped = !holdStarted
-        heldKey.cancel()
-        self.heldKey = nil
-        holdStarted = false
-        if tapped { typeCommand() } else { endListening() }
+        heldKey?.cancel()
+        heldKey = nil
+        switch gesture.release() {
+        case .type: typeCommand()
+        case .stopListening: endListening()
+        case nil: break
+        }
     }
-
-    private var holdStarted = false
 
     private func cancelGesture() {
         heldKey?.cancel()
         heldKey = nil
-        holdStarted = false
+        gesture = CommandGesture()
     }
 
     private func beginListening() {
-        holdStarted = true
         guard AXIsProcessTrusted() else { return setup.show(compact: true) }
         if !SpeechListener.microphoneAllowed || !SpeechListener.speechAllowed {
             requestingVoice = true
@@ -306,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Type instead of talk
 
     private func typeCommand() {
-        guard !notch.isEditing, !answering, !requestingVoice else { return }
+        guard heldKey == nil, !notch.isEditing, !answering, !requestingVoice else { return }
         if state == .working, let pending, !pending.isPermission, !pending.fromAutopilot { return typeAnswer() }
         guard state == .idle else { return }
         guard AXIsProcessTrusted() else { return setup.show(compact: true) }
@@ -340,6 +341,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let started = Date()
         overlay.show(axFrame: target.frame)
         notch.show(.working, title: "“\(command)”", over: target.frame)
+
+        if let alert = TextAlert(command) {
+            armEscape()
+            run = Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard !Task.isCancelled else { return self.finish("Stopped", ok: false) }
+                let reply = await self.present(title: "Watch text · \(target.appName)",
+                    message: "Tell you when “\(alert.phrase)” is visible in this window?\n\n"
+                        + "Up to \(Int(Config.autopilotMaxSeconds / 60)) minutes. No screenshots or model calls.",
+                    buttons: ["Watch on this Mac", "Not now"], options: [], isPermission: true, target: target)
+                guard case .button(0) = reply, !Task.isCancelled, !Safety.isExcluded(target) else {
+                    return self.finish("Watch skipped", ok: true, brief: true)
+                }
+                self.autopilots.start(alert, target: target)
+                self.finish("Watching on this Mac", ok: true, brief: true)
+            }
+            return
+        }
 
         // Simple window commands run right here, with no model call.
         if let local = LocalCommand.match(command) {
@@ -732,10 +751,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 "steps": steps,
             ])
         }
-        autopilots.onFinished = { [weak self] goal, app, result, started, steps in
+        autopilots.onFinished = { [weak self] session, result in
             let outcome = result.hasPrefix("Done") ? "ok" : "stopped"
-            self?.log(command: "Auto-pilot: " + goal, app: app, outcome: outcome, message: result,
-                      started: started, steps: steps, local: false, watchResult: true)
+            self?.log(command: "Auto-pilot: " + session.goal, app: session.target.appName, outcome: outcome,
+                      message: result, started: session.started, steps: session.agent?.steps ?? [],
+                      local: session.agent == nil, watchResult: true)
         }
     }
 
