@@ -13,7 +13,7 @@ Point at a window. Say what you want. Midas clicks and types for you.</p>
   <a href="docs/reference.md">Guide</a>
 </p>
 
-![Illustration of Midas highlighting a checklist window in gold while listening for “Check off Pack camera.”](docs/window.svg)
+![“Watch this build. If it fails, tell me why.” Midas Auto-pilot watches GitHub Actions in the gold-framed window while you keep coding in the other.](docs/window.svg)
 
 **Hold `⌃⌥Space`** and point at a window. When the gold frame appears, speak and release to run.<br>
 **Type instead** with `⌃⌥T`. **Stop** with `Esc`.
