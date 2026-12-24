@@ -164,6 +164,11 @@ final class WindowRuntime: @unchecked Sendable {
             return (Outcome(text: "Attach a window first.", isError: true), nil, nil, nil)
         }
         return onAX {
+            ax.shouldAbort = { [weak self] in
+                guard let self else { return true }
+                return !self.isCurrent(state.2, windowID: target.windowID)
+            }
+            defer { ax.shouldAbort = nil }
             guard isCurrent(state.2, windowID: target.windowID) else {
                 return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
             }
@@ -178,10 +183,14 @@ final class WindowRuntime: @unchecked Sendable {
             let input = normalized(input)
             switch name {
             case "look":
-                return (Outcome(text: ax.snapshot(target)), nil, nil, nil)
+                let outline = ax.snapshot(target)
+                if !isCurrent(state.2, windowID: target.windowID) {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
+                return (Outcome(text: outline), nil, nil, nil)
             case "read":
                 let result = ax.execute("read", input, target)
-                return (Outcome(text: result.output, isError: result.output.hasPrefix("error:")), nil, nil, nil)
+                return (stoppedOr(result.output, fallbackError: result.output.hasPrefix("error:")), nil, nil, nil)
             case "click_at":
                 guard let point = screenPoint(input, shot: state.1) else {
                     return (Outcome(text: "Call screenshot first, then pass x and y inside that image.", isError: true), nil, nil, nil)
@@ -194,14 +203,26 @@ final class WindowRuntime: @unchecked Sendable {
                     return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
                 }
                 ax.activate(target)
+                guard isCurrent(state.2, windowID: target.windowID) else {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
                 let output = ax.clickPoint(point, double: WindowMCP.boolValue(input["double"]))
+                if output == "Detached." || !isCurrent(state.2, windowID: target.windowID) {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
                 return (Outcome(text: output), output, target, state.2)
             default:
                 guard isCurrent(state.2, windowID: target.windowID) else {
                     return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
                 }
                 ax.activate(target)
+                guard isCurrent(state.2, windowID: target.windowID) else {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
                 let result = ax.execute(name, input, target)
+                if result.output == "Detached." || !isCurrent(state.2, windowID: target.windowID) {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
                 return (Outcome(text: result.output), result.output, target, state.2)
             }
         }
@@ -243,6 +264,13 @@ final class WindowRuntime: @unchecked Sendable {
 
     private func isCurrent(_ session: Int, windowID: CGWindowID) -> Bool {
         withState { generation == session && target?.windowID == windowID }
+    }
+
+    private func stoppedOr(_ output: String, fallbackError: Bool) -> Outcome {
+        if output == "Detached." {
+            return Outcome(text: "Detached.", isError: true)
+        }
+        return Outcome(text: output, isError: fallbackError)
     }
 
     /// Caller is already on `axQueue`.

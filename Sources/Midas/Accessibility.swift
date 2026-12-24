@@ -232,6 +232,8 @@ final class AXController: @unchecked Sendable {
     private var identities: [Int: String] = [:]
     /// Number of elements in the most recent outline. A tiny number means the app exposes almost nothing.
     private(set) var lastCount = 0
+    /// Local-agent stop: checked between steps so a detach can end an action already in flight.
+    var shouldAbort: (() -> Bool)?
 
     func reset() {
         elements = [:]
@@ -623,9 +625,11 @@ final class AXController: @unchecked Sendable {
 
     /// Runs one tool call. Returns the result text and whether the UI may have changed.
     func execute(_ name: String, _ input: [String: Any], _ target: Target) -> (output: String, changed: Bool) {
+        if aborted() { return ("Detached.", false) }
         if ["type_text", "key", "scroll"].contains(name), let problem = focusProblem() {
             return (problem, false)
         }
+        if aborted() { return ("Detached.", false) }
         switch name {
         case "click":
             guard let id = int(input["id"]) else { return ("error: id is required", false) }
@@ -690,6 +694,7 @@ final class AXController: @unchecked Sendable {
 
     /// Bring the target app and window to the front so synthetic keys and clicks land there.
     func activate(_ target: Target) {
+        if aborted() { return }
         attach(target)
         bringForward(target)
     }
@@ -734,6 +739,7 @@ final class AXController: @unchecked Sendable {
         // Activation takes a moment to show up. An auto-pilot asks a second time: macOS can turn
         // down a request to come forward from an app that is itself in the background.
         for attempt in 0..<(background ? 16 : 10) {
+            if aborted() { return "Detached." }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid { return nil }
             if background && attempt == 7 { bringForward(target) }
             usleep(50_000)
@@ -750,6 +756,7 @@ final class AXController: @unchecked Sendable {
     }
 
     private func bringForward(_ target: Target) {
+        if aborted() { return }
         NSRunningApplication(processIdentifier: target.pid)?.activate(options: [])
         axSet(target.app, "AXFrontmost", kCFBooleanTrue)
         AXUIElementPerformAction(target.window, "AXRaise" as CFString)
@@ -758,6 +765,7 @@ final class AXController: @unchecked Sendable {
     }
 
     private func click(_ id: Int, double: Bool) -> String {
+        if aborted() { return "Detached." }
         guard let element = elements[id] else { return unknown(id) }
         if let stale = staleness(id, element) { return stale }
         if !double {
@@ -775,11 +783,13 @@ final class AXController: @unchecked Sendable {
             return "error: element has no position (it may be gone)"
         }
         if let problem = focusProblem() { return problem }
+        if aborted() { return "Detached." }
         mouseClick(CGPoint(x: frame.midX, y: frame.midY), count: double ? 2 : 1)
         return "ok (mouse click)"
     }
 
     private func setValue(_ id: Int, _ value: String) -> String {
+        if aborted() { return "Detached." }
         guard let element = elements[id] else { return unknown(id) }
         if let stale = staleness(id, element) { return stale }
         let role = axString(element, "AXRole") ?? ""
@@ -800,6 +810,7 @@ final class AXController: @unchecked Sendable {
             return axSet(element, "AXValue", NSNumber(value: number)) ? "ok" : "error: value is not settable"
         }
 
+        if aborted() { return "Detached." }
         axSet(element, "AXFocused", kCFBooleanTrue)
         if axSet(element, "AXValue", value as CFString),
            let now = axAttr(element, "AXValue") as? String, now == value {
@@ -808,6 +819,7 @@ final class AXController: @unchecked Sendable {
 
         // Fallback: focus with a click, select all, type over it.
         if let problem = focusProblem() { return problem }
+        if aborted() { return "Detached." }
         if (axAttr(element, "AXFocused") as? Bool) != true, let frame = axFrame(element) {
             mouseClick(CGPoint(x: frame.midX, y: frame.midY), count: 1)
             usleep(80_000)
@@ -815,12 +827,13 @@ final class AXController: @unchecked Sendable {
         tap(0, .maskCommand) // cmd+A
         usleep(60_000)
         typeText(value)
-        return "ok (typed)"
+        return aborted() ? "Detached." : "ok (typed)"
     }
 
     private func typeText(_ text: String) {
         let source = CGEventSource(stateID: .hidSystemState)
         for character in text {
+            if aborted() { return }
             if character == "\n" { tap(36, []); continue }
             if character == "\t" { tap(48, []); continue }
             let units = Array(String(character).utf16)
@@ -851,6 +864,7 @@ final class AXController: @unchecked Sendable {
             }
         }
         guard let code else { return "error: combo has no key" }
+        if aborted() { return "Detached." }
         tap(code, flags)
         return "ok"
     }
@@ -895,7 +909,9 @@ final class AXController: @unchecked Sendable {
 
     /// Real click at a screen point, used for coordinate clicks from a screenshot.
     func clickPoint(_ point: CGPoint, double: Bool) -> String {
+        if aborted() { return "Detached." }
         if let problem = focusProblem() { return problem }
+        if aborted() { return "Detached." }
         mouseClick(point, count: double ? 2 : 1)
         return "ok"
     }
@@ -917,6 +933,7 @@ final class AXController: @unchecked Sendable {
         case "right": horizontal = -lines
         default: return "error: direction must be up, down, left or right"
         }
+        if aborted() { return "Detached." }
         // Scroll events go to whatever is under the cursor, so hop there and back.
         let home = WindowPicker.cursor()
         CGWarpMouseCursorPosition(point)
@@ -930,6 +947,7 @@ final class AXController: @unchecked Sendable {
     }
 
     private func moveWindow(_ input: [String: Any], _ target: Target) -> String {
+        if aborted() { return "Detached." }
         guard var frame = axFrame(target.window) else { return "error: window not found" }
         if let x = double(input["x"]) { frame.origin.x = x }
         if let y = double(input["y"]) { frame.origin.y = y }
@@ -1048,6 +1066,7 @@ final class AXController: @unchecked Sendable {
         if (axAttr(item, "AXEnabled") as? Bool) == false {
             return "error: that menu item is disabled right now"
         }
+        if aborted() { return "Detached." }
         switch AXUIElementPerformAction(item, "AXPress" as CFString) {
         case .success, .cannotComplete: return "ok"
         case let err: return "error: could not press menu item (AXError \(err.rawValue))"
@@ -1069,4 +1088,6 @@ final class AXController: @unchecked Sendable {
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
         "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
     ]
+
+    private func aborted() -> Bool { shouldAbort?() == true }
 }
