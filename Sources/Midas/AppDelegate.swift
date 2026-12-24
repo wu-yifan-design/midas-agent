@@ -690,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// After a spoken command, put the gold frame back on a window a local agent still holds.
     private func restoreLocalAgentChrome(after delay: TimeInterval) {
         guard Config.allowLocalAgents, let target = windowRuntime.attached else { return }
-        let frame = axFrame(target.window) ?? target.frame
+        let frame = target.frame
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.state == .idle, self.windowRuntime.attached != nil else { return }
             self.overlay.show(axFrame: frame)
@@ -760,7 +760,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await runtime.perform(name, input: arguments)
             }.value
             if let target = windowRuntime.attached {
-                overlay.show(axFrame: axFrame(target.window) ?? target.frame)
+                let frame = await offMain { axFrame(target.window) ?? target.frame }
+                if windowRuntime.attached != nil {
+                    overlay.show(axFrame: frame)
+                }
             }
             logLocalAgent(name, outcome)
             return outcome
