@@ -744,6 +744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             logLocalAgent(name, outcome)
             return outcome
         default:
+            let attachedAtStart = windowRuntime.attached != nil
             if name == "click_at", let problem = await offMain({ runtime.clickAtProblem(arguments) }) {
                 logLocalAgent(name, problem)
                 return problem
@@ -769,7 +770,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if windowRuntime.attached != nil {
                     overlay.show(axFrame: frame)
                 }
-            } else if state == .idle {
+            } else if attachedAtStart, state == .idle {
+                // Hide chrome this local agent put up. Leave a spoken command's lingering result alone.
                 overlay.hide()
                 notch.hide()
             }

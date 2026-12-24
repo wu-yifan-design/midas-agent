@@ -644,8 +644,7 @@ final class AXController: @unchecked Sendable {
             if let focused = axElement(target.app, "AXFocusedUIElement"), isSecureField(focused) {
                 return ("error: Midas does not type into password fields. Ask the user to enter it.", false)
             }
-            typeText(text)
-            return ("ok", true)
+            return typeText(text) ? ("ok", true) : ("Detached.", true)
         case "key":
             guard let combo = string(input["combo"]) else { return ("error: combo is required", false) }
             return (key(combo), true)
@@ -826,14 +825,15 @@ final class AXController: @unchecked Sendable {
         }
         tap(0, .maskCommand) // cmd+A
         usleep(60_000)
-        typeText(value)
-        return aborted() ? "Detached." : "ok (typed)"
+        return typeText(value) ? "ok (typed)" : "Detached."
     }
 
-    private func typeText(_ text: String) {
+    /// False when a local-agent stop landed before every character was sent.
+    @discardableResult
+    private func typeText(_ text: String) -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         for character in text {
-            if aborted() { return }
+            if aborted() { return false }
             if character == "\n" { tap(36, []); continue }
             if character == "\t" { tap(48, []); continue }
             let units = Array(String(character).utf16)
@@ -845,6 +845,7 @@ final class AXController: @unchecked Sendable {
             }
             usleep(4_000)
         }
+        return true
     }
 
     private func key(_ combo: String) -> String {
