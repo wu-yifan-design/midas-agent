@@ -924,10 +924,11 @@ final class AXController: @unchecked Sendable {
         return "ok"
     }
 
-    /// HID clicks go to whatever is drawn on top. Local-agent clicks must land on the attached window.
+    /// HID clicks go to whatever is drawn on top. Local-agent clicks must land on the attached
+    /// window, or on a sheet, popover, or menu that belongs to it.
     private func coveringProblem(at point: CGPoint) -> String? {
         guard shouldAbort != nil, let target = currentTarget else { return nil }
-        guard WindowCatalog.frontWindowID(at: point) == target.windowID else {
+        guard WindowCatalog.clickReaches(target, at: point) else {
             return "error: something is covering that point, so the click would not land on the attached window."
         }
         return nil

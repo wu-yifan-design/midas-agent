@@ -212,7 +212,7 @@ final class WindowRuntime: @unchecked Sendable {
                     return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
                 }
                 let live = axFrame(target.window) ?? target.frame
-                guard live.contains(point), WindowCatalog.frontWindowID(at: point) == target.windowID else {
+                guard live.contains(point), WindowCatalog.clickReaches(target, at: point) else {
                     return (Outcome(text: "Something is covering that point, so the click would not land on the attached window.", isError: true), nil, nil, nil)
                 }
                 let output = ax.clickPoint(point, double: WindowMCP.boolValue(input["double"]))
@@ -375,21 +375,100 @@ enum WindowCatalog {
         return WindowPicker.exactTarget(pid: row.pid, bounds: row.frame, windowID: row.windowID)
     }
 
-    /// Frontmost on-screen window under `point`, including floating panels. Midas chrome is ignored.
-    static func frontWindowID(at point: CGPoint) -> CGWindowID? {
+    /// True when a click at `point` would land on the attached window, or on a sheet, popover,
+    /// or menu that belongs to it.
+    ///
+    /// Accessibility hit-testing is the source of truth: it ignores the cursor, the Dock's
+    /// full-display window, and click-through chrome, and a sheet or popover walks up to the
+    /// window that owns it. The window server is only a fallback, and there those click-through
+    /// surfaces are skipped while a Midas window that accepts clicks still blocks.
+    static func clickReaches(_ target: Target, at point: CGPoint) -> Bool {
+        // The notch accepts clicks. Check it even when accessibility hit-testing succeeds,
+        // so a click under the notch is not reported as landing on the attached window.
+        if midasAcceptsClick(at: point) { return false }
+        if let hit = accessibilityElement(at: point) {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(hit, &pid) == .success, pid == target.pid else { return false }
+            return belongs(hit, to: target.window)
+        }
+        return windowServerClickReaches(target, at: point)
+    }
+
+    private static func accessibilityElement(at point: CGPoint) -> AXUIElement? {
+        var hit: AXUIElement?
+        let error = AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
+        )
+        guard error == .success else { return nil }
+        return hit
+    }
+
+    /// Sheets and popovers are separate elements, and often separate windows, but their parent
+    /// chain leads back to the window they belong to. Another window of the same app does not.
+    private static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
+        var current: AXUIElement? = element
+        for _ in 0..<40 {
+            guard let element = current else { return false }
+            if CFEqual(element, window) { return true }
+            current = axElement(element, "AXParent")
+        }
+        return false
+    }
+
+    private static func windowServerClickReaches(_ target: Target, at point: CGPoint) -> Bool {
+        if midasAcceptsClick(at: point) { return false }
         let me = getpid()
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return nil
+            return false
         }
         for info in list {
-            guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != me,
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32,
                   let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                   bounds.width > 1, bounds.height > 1, bounds.contains(point) else { continue }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
-            return CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+            if isClickThroughSurface(info, bounds: bounds) { continue }
+            // A Midas window that accepts clicks was already refused above. What remains of
+            // ours is click-through chrome, such as the gold frame.
+            if pid == me { continue }
+            let windowID = CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+            return windowID == target.windowID
         }
-        return nil
+        return false
+    }
+
+    /// The cursor, desktop layers, and a non-normal window stretched across a display do not
+    /// take an ordinary click. On current macOS the Dock owns one of those full-display windows.
+    private static func isClickThroughSurface(_ info: [String: Any], bounds: CGRect) -> Bool {
+        let layer = info[kCGWindowLayer as String] as? Int ?? 0
+        if layer < 0 || layer >= 1000 { return true }
+        return layer != 0 && coversDisplay(bounds)
+    }
+
+    private static func coversDisplay(_ bounds: CGRect) -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains { display in
+            let frame = CGDisplayBounds(display)
+            let sameSize = abs(bounds.width - frame.width) < 2 && abs(bounds.height - frame.height) < 2
+            return bounds.contains(frame) || (sameSize && bounds.intersects(frame))
+        }
+    }
+
+    /// Midas windows that take mouse events, including the notch. Click-through frames do not count.
+    private static func midasAcceptsClick(at point: CGPoint) -> Bool {
+        let check = {
+            let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+            let appKitPoint = NSPoint(x: point.x, y: mainHeight - point.y)
+            return NSApp.windows.contains { window in
+                window.isVisible && window.alphaValue > 0.05 && !window.ignoresMouseEvents
+                    && window.frame.contains(appKitPoint)
+            }
+        }
+        if Thread.isMainThread { return check() }
+        return DispatchQueue.main.sync(execute: check)
     }
 }
