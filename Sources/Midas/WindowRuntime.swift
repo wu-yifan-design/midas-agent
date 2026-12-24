@@ -380,8 +380,9 @@ enum WindowCatalog {
     ///
     /// Accessibility hit-testing is the source of truth: it ignores the cursor, the Dock's
     /// full-display window, and click-through chrome, and a sheet or popover walks up to the
-    /// window that owns it. A menu-bar menu belongs to the app rather than the window, so a
-    /// menu of the attached app is allowed too. The window server is only a fallback, and there
+    /// window that owns it. A menu-bar menu belongs to the app rather than the window, so the
+    /// attached app's menu bar is allowed too. Any other menu is allowed only when its parent
+    /// chain reaches the attached window. The window server is only a fallback, and there
     /// those click-through surfaces are skipped while a Midas window that accepts clicks still
     /// blocks, but only when that Midas window is actually in front.
     static func clickReaches(_ target: Target, at point: CGPoint) -> Bool {
@@ -405,13 +406,15 @@ enum WindowCatalog {
     }
 
     /// Sheets, popovers, and context menus lead back to the window they belong to. A menu-bar
-    /// menu leads to the app instead, and still belongs to the attached app. Another window of
-    /// the same app does not. The walk follows the parent chain rather than a fixed depth:
-    /// web and Electron trees can be deeper than the outline Midas shows.
+    /// menu leads to the app instead, and still belongs to the attached app. A menu popped up
+    /// with no view also leads to the app, and can come from another window, so it is refused
+    /// unless the chain reaches the attached window. Another window of the same app does not
+    /// belong. The walk follows the parent chain rather than a fixed depth: web and Electron
+    /// trees can be deeper than the outline Midas shows.
     private static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
         var current: AXUIElement? = element
         var seen: [AXUIElement] = []
-        var sawMenu = false
+        var sawMenuBar = false
         var sawOtherWindow = false
         while let element = current, seen.count < 500 {
             if CFEqual(element, window) { return true }
@@ -419,15 +422,11 @@ enum WindowCatalog {
             seen.append(element)
             let role = axString(element, "AXRole") ?? ""
             if role == "AXWindow" { sawOtherWindow = true }
-            if menuRoles.contains(role) { sawMenu = true }
+            if role == "AXMenuBar" || role == "AXMenuBarItem" { sawMenuBar = true }
             current = axElement(element, "AXParent")
         }
-        return sawMenu && !sawOtherWindow
+        return sawMenuBar && !sawOtherWindow
     }
-
-    private static let menuRoles: Set<String> = [
-        "AXMenu", "AXMenuItem", "AXMenuBar", "AXMenuBarItem",
-    ]
 
     private static func windowServerClickReaches(_ target: Target, at point: CGPoint) -> Bool {
         if midasClickWindowInFront(at: point) { return false }
