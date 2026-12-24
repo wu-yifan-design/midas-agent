@@ -33,6 +33,7 @@ enum MCPBridge {
             let chunk = input.availableData
             if chunk.isEmpty { break }
             incoming.append(chunk)
+            if MCPFraming.hasInvalidFrame(incoming) { exit(1) }
             while let message = MCPFraming.decode(from: &incoming) {
                 guard let frame = try? MCPFraming.encode(message) else { continue }
                 if !writeAll(fd, frame) { exit(1) }
@@ -86,37 +87,54 @@ final class MCPServer: @unchecked Sendable {
 
     private var listenFD: Int32 = -1
     private var running = false
+    private var wantRunning = false
+    private var generation = 0
     private let queue = DispatchQueue(label: "midas.mcp")
-    private let fdLock = NSLock()
+    private let stateLock = NSLock()
     private let clients = NSLock()
     private var clientFDs: [Int32] = []
 
-    var isRunning: Bool { running }
+    var isRunning: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return running
+    }
 
     func start() {
-        queue.async { [weak self] in
-            guard let self, !self.running else { return }
-            self.listen()
-        }
+        stateLock.lock()
+        wantRunning = true
+        generation += 1
+        let gen = generation
+        stateLock.unlock()
+        queue.async { [weak self] in self?.listen(generation: gen) }
     }
 
     func stop() {
-        running = false
-        fdLock.lock()
+        stateLock.lock()
+        wantRunning = false
+        generation += 1
         let listener = listenFD
         listenFD = -1
-        fdLock.unlock()
-        if listener >= 0 { close(listener) }
+        running = false
+        stateLock.unlock()
+        if listener >= 0 {
+            shutdown(listener, SHUT_RDWR)
+            close(listener)
+        }
         clients.lock()
         let open = clientFDs
-        clientFDs = []
         clients.unlock()
-        for fd in open { close(fd) }
+        // Wake the reader. `serve` is the only closer, so a reused descriptor is not closed twice.
+        for fd in open { shutdown(fd, SHUT_RDWR) }
         unlink(MCPSocket.path)
     }
 
-    private func listen() {
-        stopListeningOnly()
+    private func listen(generation gen: Int) {
+        stateLock.lock()
+        let shouldRun = wantRunning && generation == gen
+        stateLock.unlock()
+        guard shouldRun else { return }
+
         try? FileManager.default.createDirectory(
             at: MCPSocket.directory,
             withIntermediateDirectories: true,
@@ -154,12 +172,37 @@ final class MCPServer: @unchecked Sendable {
             return
         }
         chmod(MCPSocket.path, 0o600)
-        fdLock.lock()
-        listenFD = fd
-        fdLock.unlock()
-        running = true
 
-        while running {
+        stateLock.lock()
+        let stillWanted = wantRunning && generation == gen
+        if stillWanted {
+            listenFD = fd
+            running = true
+        }
+        stateLock.unlock()
+        guard stillWanted else {
+            close(fd)
+            unlink(MCPSocket.path)
+            return
+        }
+
+        defer {
+            stateLock.lock()
+            let ours = listenFD == fd
+            if ours {
+                listenFD = -1
+                running = false
+            }
+            stateLock.unlock()
+            if ours { close(fd) }
+            if ours { unlink(MCPSocket.path) }
+        }
+
+        while true {
+            stateLock.lock()
+            let keepGoing = wantRunning && generation == gen && listenFD == fd
+            stateLock.unlock()
+            if !keepGoing { break }
             let client = accept(fd, nil, nil)
             if client < 0 { break }
             clients.lock()
@@ -171,15 +214,6 @@ final class MCPServer: @unchecked Sendable {
         }
     }
 
-    private func stopListeningOnly() {
-        fdLock.lock()
-        let listener = listenFD
-        listenFD = -1
-        fdLock.unlock()
-        if listener >= 0 { close(listener) }
-        unlink(MCPSocket.path)
-    }
-
     private func serve(_ fd: Int32) {
         defer {
             close(fd)
@@ -188,7 +222,11 @@ final class MCPServer: @unchecked Sendable {
             clients.unlock()
         }
         var buffer = Data()
-        while running {
+        while true {
+            stateLock.lock()
+            let keepGoing = wantRunning
+            stateLock.unlock()
+            if !keepGoing { break }
             guard let message = readFrame(fd, buffer: &buffer) else { break }
             let reply = handleMessage(message)
             if let reply {
@@ -214,7 +252,7 @@ final class MCPServer: @unchecked Sendable {
         }
     }
 
-    /// The socket thread waits for the main-actor runtime. One call at a time is enforced there.
+    /// The socket thread waits for the runtime. One call at a time is enforced there.
     private func waitForCall(_ name: String, _ arguments: [String: Any]) -> WindowRuntime.Outcome {
         let semaphore = DispatchSemaphore(value: 0)
         let box = OutcomeBox()
@@ -249,6 +287,7 @@ private final class OutcomeBox: @unchecked Sendable {
 
 private func readFrame(_ fd: Int32, buffer: inout Data) -> [String: Any]? {
     while true {
+        if MCPFraming.hasInvalidFrame(buffer) { return nil }
         if let message = MCPFraming.decode(from: &buffer) { return message }
         var chunk = [UInt8](repeating: 0, count: 4096)
         let n = read(fd, &chunk, chunk.count)

@@ -88,7 +88,7 @@ enum WindowPicker {
             if let current, current.pid == pid, current.windowID == windowID, current.frame == bounds {
                 return current
             }
-            return makeTarget(pid: pid, bounds: bounds, windowID: windowID)
+            return makeTarget(pid: pid, bounds: bounds, windowID: windowID, exact: false)
         }
         return current
     }
@@ -106,10 +106,15 @@ enum WindowPicker {
 
     /// The target for a window found some other way than under the cursor.
     static func target(pid: pid_t, bounds: CGRect, windowID: CGWindowID) -> Target? {
-        makeTarget(pid: pid, bounds: bounds, windowID: windowID)
+        makeTarget(pid: pid, bounds: bounds, windowID: windowID, exact: false)
     }
 
-    private static func makeTarget(pid: pid_t, bounds: CGRect, windowID: CGWindowID) -> Target? {
+    /// The accessibility window whose frame matches `bounds`. No fallback to another window.
+    static func exactTarget(pid: pid_t, bounds: CGRect, windowID: CGWindowID) -> Target? {
+        makeTarget(pid: pid, bounds: bounds, windowID: windowID, exact: true)
+    }
+
+    private static func makeTarget(pid: pid_t, bounds: CGRect, windowID: CGWindowID, exact: Bool) -> Target? {
         let app = AXUIElementCreateApplication(pid)
         let windows = (axAttr(app, "AXWindows") as? [AXUIElement]) ?? []
 
@@ -119,10 +124,16 @@ enum WindowPicker {
                 && abs(frame.width - bounds.width) < 4 && abs(frame.height - bounds.height) < 4
         }
 
-        guard let window = windows.first(where: matches)
-            ?? axElement(app, "AXFocusedWindow")
-            ?? axElement(app, "AXMainWindow")
-            ?? windows.first else { return nil }
+        let window: AXUIElement?
+        if exact {
+            window = windows.first(where: matches)
+        } else {
+            window = windows.first(where: matches)
+                ?? axElement(app, "AXFocusedWindow")
+                ?? axElement(app, "AXMainWindow")
+                ?? windows.first
+        }
+        guard let window else { return nil }
 
         // Electron apps only build their accessibility tree when asked. Ask now, so it is ready
         // by the time the user has finished talking.

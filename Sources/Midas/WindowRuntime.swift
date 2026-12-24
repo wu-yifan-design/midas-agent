@@ -4,17 +4,22 @@ import ApplicationServices
 /// One attached window that a local agent can observe and act on.
 /// Element ids belong to this runtime alone, so a spoken command never shares them.
 final class WindowRuntime: @unchecked Sendable {
-    struct Outcome {
+    struct Outcome: Sendable {
         var text: String
         var isError = false
         var imageJPEGBase64: String?
     }
 
+    private let lock = NSLock()
     private let ax = AXController()
     private var target: Target?
     private var shot: Capture.Shot?
 
-    var attached: Target? { target }
+    var attached: Target? {
+        lock.lock()
+        defer { lock.unlock() }
+        return target
+    }
 
     func listWindows() -> Outcome {
         let rows = WindowCatalog.onScreen().map { window -> String in
@@ -54,26 +59,50 @@ final class WindowRuntime: @unchecked Sendable {
         if Safety.isExcluded(found) {
             return Outcome(text: "Midas is turned off for \(found.appName).", isError: true)
         }
+        lock.lock()
         ax.reset()
         shot = nil
         target = found
         ax.attach(found)
-        return Outcome(text: "Attached.\n" + describe(found) + "\n\n" + ax.snapshot(found))
+        let outline = ax.snapshot(found)
+        lock.unlock()
+        return Outcome(text: "Attached.\n" + describe(found) + "\n\n" + outline)
     }
 
     func detach() -> Outcome {
+        lock.lock()
         target = nil
         shot = nil
         ax.reset()
+        lock.unlock()
         return Outcome(text: "Detached.")
     }
 
+    /// Nil when `click_at` lands inside the latest screenshot and the attached window.
+    func clickAtProblem(_ input: [String: Any]) -> Outcome? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let target else {
+            return Outcome(text: "Attach a window first.", isError: true)
+        }
+        guard let point = screenPointLocked(input) else {
+            return Outcome(text: "Call screenshot first, then pass x and y inside that image.", isError: true)
+        }
+        let frame = axFrame(target.window) ?? target.frame
+        guard frame.contains(point) else {
+            return Outcome(text: "click_at must stay inside the attached window.", isError: true)
+        }
+        return nil
+    }
+
     func risk(for name: String, input: [String: Any]) -> Safety.Risk? {
+        lock.lock()
+        defer { lock.unlock() }
         guard let target else { return nil }
         var label: String?
         if name == "click", let id = int(input["id"]) {
             label = ax.text(for: id)
-        } else if name == "click_at", let point = screenPoint(input) {
+        } else if name == "click_at", let point = screenPointLocked(input) {
             label = ax.text(at: point, target)
         } else if name == "menu" {
             label = ax.menuTitle(WindowMCP.stringList(input["path"]), target)
@@ -87,53 +116,96 @@ final class WindowRuntime: @unchecked Sendable {
 
     func perform(_ name: String, input: [String: Any]) async -> Outcome {
         if let problem = accessibilityProblem() { return problem }
-        guard let target else {
-            return Outcome(text: "Attach a window first.", isError: true)
-        }
-        if Safety.isExcluded(target) {
-            _ = detach()
-            return Outcome(text: "Midas is turned off for \(target.appName).", isError: true)
-        }
-        if axFrame(target.window) == nil {
-            _ = detach()
-            return Outcome(text: "The attached window is gone.", isError: true)
-        }
-
-        let input = normalized(input)
-        switch name {
-        case "look":
-            return Outcome(text: ax.snapshot(target))
-        case "read":
-            let result = ax.execute("read", input, target)
-            return Outcome(text: result.output, isError: result.output.hasPrefix("error:"))
-        case "screenshot":
+        if name == "screenshot" {
+            guard let target = attached else {
+                return Outcome(text: "Attach a window first.", isError: true)
+            }
+            if Safety.isExcluded(target) {
+                _ = detach()
+                return Outcome(text: "Midas is turned off for \(target.appName).", isError: true)
+            }
             do {
                 let fresh = try await Capture.window(target)
-                shot = fresh
-                let note = "Screenshot of the attached window, \(fresh.width)x\(fresh.height) pixels. "
-                    + "For click_at, give coordinates in this image."
-                return Outcome(text: note, imageJPEGBase64: fresh.jpegBase64)
+                return storeShot(fresh, for: target)
             } catch {
                 return Outcome(text: error.localizedDescription, isError: true)
             }
-        case "click_at":
-            guard let point = screenPoint(input) else {
-                return Outcome(text: "Call screenshot first, then pass x and y inside that image.", isError: true)
-            }
-            ax.activate(target)
-            let output = ax.clickPoint(point, double: WindowMCP.boolValue(input["double"]))
+        }
+        let acted = act(name, input: input)
+        if let output = acted.output, let target = acted.target {
             return await finishAct(output, target: target)
-        default:
-            ax.activate(target)
-            let result = ax.execute(name, input, target)
-            return await finishAct(result.output, target: target)
+        }
+        return acted.outcome
+    }
+
+    /// Synchronous accessibility work. Kept out of `perform` so the lock is not taken from an async context.
+    private func act(_ name: String, input: [String: Any]) -> (outcome: Outcome, output: String?, target: Target?) {
+        withLock {
+            guard let target else {
+                return (Outcome(text: "Attach a window first.", isError: true), nil, nil)
+            }
+            if Safety.isExcluded(target) {
+                targetClearLocked()
+                return (Outcome(text: "Midas is turned off for \(target.appName).", isError: true), nil, nil)
+            }
+            if axFrame(target.window) == nil {
+                targetClearLocked()
+                return (Outcome(text: "The attached window is gone.", isError: true), nil, nil)
+            }
+            let input = normalized(input)
+            switch name {
+            case "look":
+                return (Outcome(text: ax.snapshot(target)), nil, nil)
+            case "read":
+                let result = ax.execute("read", input, target)
+                return (Outcome(text: result.output, isError: result.output.hasPrefix("error:")), nil, nil)
+            case "click_at":
+                guard let point = screenPointLocked(input) else {
+                    return (Outcome(text: "Call screenshot first, then pass x and y inside that image.", isError: true), nil, nil)
+                }
+                let frame = axFrame(target.window) ?? target.frame
+                guard frame.contains(point) else {
+                    return (Outcome(text: "click_at must stay inside the attached window.", isError: true), nil, nil)
+                }
+                ax.activate(target)
+                let output = ax.clickPoint(point, double: WindowMCP.boolValue(input["double"]))
+                return (Outcome(text: output), output, target)
+            default:
+                ax.activate(target)
+                let result = ax.execute(name, input, target)
+                return (Outcome(text: result.output), result.output, target)
+            }
+        }
+    }
+
+    private func storeShot(_ fresh: Capture.Shot, for target: Target) -> Outcome {
+        withLock {
+            guard self.target?.windowID == target.windowID else {
+                return Outcome(text: "The attached window is gone.", isError: true)
+            }
+            shot = fresh
+            let note = "Screenshot of the attached window, \(fresh.width)x\(fresh.height) pixels. "
+                + "For click_at, give coordinates in this image."
+            return Outcome(text: note, imageJPEGBase64: fresh.jpegBase64)
         }
     }
 
     private func finishAct(_ output: String, target: Target) async -> Outcome {
         try? await Task.sleep(nanoseconds: 350_000_000)
-        let changes = ax.changes(target)
+        let changes = withLock { ax.changes(target) }
         return Outcome(text: output + "\n" + changes, isError: output.hasPrefix("error:"))
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    private func targetClearLocked() {
+        target = nil
+        shot = nil
+        ax.reset()
     }
 
     private func describe(_ target: Target) -> String {
@@ -143,8 +215,10 @@ final class WindowRuntime: @unchecked Sendable {
             + "x=\(Int(frame.minX)) y=\(Int(frame.minY)) width=\(Int(frame.width)) height=\(Int(frame.height))"
     }
 
-    private func screenPoint(_ input: [String: Any]) -> CGPoint? {
-        guard let shot, let x = number(input["x"]), let y = number(input["y"]), shot.scale > 0 else {
+    /// Caller holds `lock`.
+    private func screenPointLocked(_ input: [String: Any]) -> CGPoint? {
+        guard let shot, let x = number(input["x"]), let y = number(input["y"]), shot.scale > 0,
+              WindowMCP.screenshotContains(x: x, y: y, width: shot.width, height: shot.height) else {
             return nil
         }
         return CGPoint(x: shot.frame.minX + CGFloat(x) / shot.scale,
@@ -221,6 +295,6 @@ enum WindowCatalog {
 
     static func target(windowID: CGWindowID) -> Target? {
         guard let row = onScreen().first(where: { $0.windowID == windowID }) else { return nil }
-        return WindowPicker.target(pid: row.pid, bounds: row.frame, windowID: row.windowID)
+        return WindowPicker.exactTarget(pid: row.pid, bounds: row.frame, windowID: row.windowID)
     }
 }

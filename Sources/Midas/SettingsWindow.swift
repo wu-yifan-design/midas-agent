@@ -40,6 +40,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     /// True while the form is being filled, so selecting the popup does not reset the model.
     private var loadingForm = false
 
+    /// Keeps the checkbox in step when the menu-bar switch changes while Settings is open.
+    func syncLocalAgents() {
+        guard localAgentsBox != nil else { return }
+        localAgentsBox.state = Config.allowLocalAgents ? .on : .off
+    }
+
     func show(focusModel: Bool) {
         if window == nil { build() }
         loadForm()

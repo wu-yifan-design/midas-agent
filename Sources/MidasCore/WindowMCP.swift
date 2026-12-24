@@ -54,7 +54,7 @@ public enum WindowMCP {
                 "protocolVersion": agreed,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": serverName, "version": version],
-                "instructions": "Midas operates one attached macOS window. Call attach_window or window_under_cursor first. Risky actions ask the person at the Mac.",
+                "instructions": "Midas operates one attached macOS window. Call attach_window first, with window_id or under_cursor true. window_under_cursor only describes the window. Risky actions ask the person at the Mac.",
             ]))
         case "ping":
             return .reply(result(id: id, [:]))
@@ -193,6 +193,12 @@ public enum WindowMCP {
         return []
     }
 
+    /// Screenshot pixels are 0..<width and 0..<height. A point outside that image is not on the window.
+    public static func screenshotContains(x: Double, y: Double, width: Int, height: Int) -> Bool {
+        x.isFinite && y.isFinite && width > 0 && height > 0
+            && x >= 0 && y >= 0 && x < Double(width) && y < Double(height)
+    }
+
     private static func int(_ value: Any?) -> Int? { intValue(value) }
 
     private static func number(_ value: Any?) -> Double? {
@@ -212,6 +218,9 @@ public enum WindowMCP {
 
 /// MCP stdio uses Content-Length frames. A leftover buffer holds a partial frame.
 public enum MCPFraming {
+    /// Screenshots travel as base64 in the reply, so a frame can be large, but not unbounded.
+    public static let maxFrameBytes = 16 * 1024 * 1024
+
     public static func encode(_ object: [String: Any]) throws -> Data {
         let body = try JSONSerialization.data(withJSONObject: object)
         var header = Data("Content-Length: \(body.count)\r\n\r\n".utf8)
@@ -221,14 +230,23 @@ public enum MCPFraming {
 
     /// Pulls one complete JSON object out of `buffer`, if a full frame is present.
     public static func decode(from buffer: inout Data) -> [String: Any]? {
-        if let framed = decodeFramed(from: &buffer) { return framed }
-        return decodeLine(from: &buffer)
+        if looksLikeJSON(buffer) { return decodeLine(from: &buffer) }
+        return decodeFramed(from: &buffer)
+    }
+
+    /// A complete header with a negative or huge length cannot be recovered by reading more.
+    public static func hasInvalidFrame(_ buffer: Data) -> Bool {
+        if looksLikeJSON(buffer) { return false }
+        guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else { return false }
+        let header = String(data: buffer.subdata(in: buffer.startIndex..<headerEnd.lowerBound), encoding: .utf8) ?? ""
+        guard let length = contentLength(in: header) else { return true }
+        return length < 0 || length > maxFrameBytes
     }
 
     private static func decodeFramed(from buffer: inout Data) -> [String: Any]? {
         guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let header = String(data: buffer.subdata(in: buffer.startIndex..<headerEnd.lowerBound), encoding: .utf8) ?? ""
-        guard let length = contentLength(in: header) else { return nil }
+        guard let length = contentLength(in: header), length >= 0, length <= maxFrameBytes else { return nil }
         let bodyStart = headerEnd.upperBound
         guard buffer.distance(from: bodyStart, to: buffer.endIndex) >= length else { return nil }
         let bodyEnd = buffer.index(bodyStart, offsetBy: length)
@@ -239,13 +257,22 @@ public enum MCPFraming {
 
     /// Some local clients still write one JSON object per line.
     private static func decodeLine(from buffer: inout Data) -> [String: Any]? {
-        guard buffer.range(of: Data("Content-Length:".utf8)) == nil,
-              let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
+        guard let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
         let line = buffer.subdata(in: buffer.startIndex..<newline)
         buffer.removeSubrange(buffer.startIndex...newline)
         let trimmed = line.trimmingASCII
         guard !trimmed.isEmpty else { return decode(from: &buffer) }
         return (try? JSONSerialization.jsonObject(with: trimmed)) as? [String: Any]
+    }
+
+    /// Header frames start with a field name. NDJSON starts with `{`. Anything else waits.
+    private static func looksLikeJSON(_ buffer: Data) -> Bool {
+        for byte in buffer {
+            if byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t")
+                || byte == UInt8(ascii: "\r") || byte == UInt8(ascii: "\n") { continue }
+            return byte == UInt8(ascii: "{")
+        }
+        return false
     }
 
     private static func contentLength(in header: String) -> Int? {

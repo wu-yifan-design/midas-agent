@@ -92,10 +92,11 @@ command at once.
 /Applications/Midas.app/Contents/MacOS/Midas --mcp
 ```
 
-The client first calls `attach_window` or `window_under_cursor`, then `look`, `click`, `type_text`
-and the other window tools. There is no desktop-wide screenshot tool. Password fields and excluded
-apps stay refused. Delete, send, pay and similar still show Midas's confirmation card, even if
-spoken commands have confirmation turned off. A command you give yourself still comes first.
+The client first calls `attach_window`, with `window_id` or `under_cursor` true, then `look`,
+`click`, `type_text` and the other window tools. `window_under_cursor` only describes the window
+under the pointer. There is no desktop-wide screenshot tool. Password fields and excluded apps
+stay refused. Delete, send, pay and similar still show Midas's confirmation card, even if spoken
+commands have confirmation turned off. A command you give yourself still comes first.
 
 **Auto-pilot.** Ask for something sustained ("keep accepting these as they come in", "watch this
 build and tell me when it fails", "whenever a new row appears, mark it read") and Midas offers to

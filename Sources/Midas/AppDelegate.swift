@@ -299,6 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.state = .idle
                 self.overlay.hide()
                 self.notch.hide()
+                self.restoreLocalAgentChrome(after: 0)
             }
         }
     }
@@ -714,15 +715,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         localAgentActing = true
         defer { localAgentActing = false }
 
+        let runtime = windowRuntime
         switch name {
         case "list_windows":
-            return windowRuntime.listWindows()
+            return await offMain { runtime.listWindows() }
         case "window_under_cursor":
-            return windowRuntime.describeWindowUnderCursor()
+            return await offMain { runtime.describeWindowUnderCursor() }
         case "attach_window":
             let underCursor = WindowMCP.boolValue(arguments["under_cursor"])
             let windowID = WindowMCP.intValue(arguments["window_id"]).map { CGWindowID($0) }
-            let outcome = windowRuntime.attach(windowID: windowID, underCursor: underCursor)
+            let outcome = await offMain { runtime.attach(windowID: windowID, underCursor: underCursor) }
             if let target = windowRuntime.attached {
                 overlay.show(axFrame: target.frame)
                 notch.show(.working, title: "Local agent", status: target.appName,
@@ -733,11 +735,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "detach_window":
             overlay.hide()
             notch.hide()
-            let outcome = windowRuntime.detach()
+            let outcome = await offMain { runtime.detach() }
             logLocalAgent(name, outcome)
             return outcome
         default:
-            if WindowMCP.windowTools.contains(name), let risk = windowRuntime.risk(for: name, input: arguments),
+            if name == "click_at", let problem = await offMain({ runtime.clickAtProblem(arguments) }) {
+                logLocalAgent(name, problem)
+                return problem
+            }
+            if WindowMCP.windowTools.contains(name),
+               let risk = await offMain({ runtime.risk(for: name, input: arguments) }),
                let target = windowRuntime.attached {
                 let allowed = await askLocalAgentPermission(risk, target: target)
                 if !allowed {
@@ -749,13 +756,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return outcome
                 }
             }
-            let outcome = await windowRuntime.perform(name, input: arguments)
+            let outcome = await Task.detached(priority: .userInitiated) {
+                await runtime.perform(name, input: arguments)
+            }.value
             if let target = windowRuntime.attached {
                 overlay.show(axFrame: axFrame(target.window) ?? target.frame)
             }
             logLocalAgent(name, outcome)
             return outcome
         }
+    }
+
+    /// Accessibility reads and actions sleep and wait. Keep them off the main thread so the
+    /// menu, the confirmation card and Stop Everything still respond.
+    private func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated, operation: work).value
     }
 
     private func askLocalAgentPermission(_ risk: Safety.Risk, target: Target) async -> Bool {
@@ -1059,6 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleLocalAgents() {
         Config.allowLocalAgents.toggle()
         applyLocalAgentsSetting()
+        settings.syncLocalAgents()
         rebuildStatusMenu()
     }
 
