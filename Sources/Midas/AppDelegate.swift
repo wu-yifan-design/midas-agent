@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isPermission: Bool
         /// Raised by an auto-pilot while the user may be elsewhere: answered by click only.
         let fromAutopilot: Bool
+        /// Raised by a local agent. Also click-only, and the user command still comes first.
+        let fromLocalAgent: Bool
         let continuation: CheckedContinuation<PromptReply, Never>
     }
     private var prompt: PromptPanel!
@@ -51,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var lastUsed: Date
     }
     private var conversations: [Conversation] = []
+    private let windowRuntime = WindowRuntime()
+    private let mcpServer = MCPServer()
+    /// True while a local agent is observing or acting on its attached window.
+    private var localAgentActing = false
 
     // MARK: Launch
 
@@ -65,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.speech.prepareModern()
             self.rebuildStatusMenu()
             self.setup.retestConnection()
+            self.applyLocalAgentsSetting()
         }
         setup.openSettings = { [weak self] in self?.settings.show(focusModel: true) }
         prompt = PromptPanel()
@@ -77,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.speech.prewarm()
         }
         wireAutopilots()
+        wireLocalAgents()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = Brand.menuBarSpark()
@@ -97,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speech.prewarm()
         speech.prepareModern()
         registerHotKeys()
+        if Config.allowLocalAgents { startLocalAgents() }
 
         let ready = AXIsProcessTrusted() && SpeechListener.microphoneAllowed && SpeechListener.speechAllowed
         if !ready || !Config.setupDone { setup.show() }
@@ -144,6 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         addItem(to: menu, "Setup…", #selector(openSetup))
         addItem(to: menu, "Settings…", #selector(openSettings))
+        let agents = NSMenuItem(title: "Allow local agents", action: #selector(toggleLocalAgents), keyEquivalent: "")
+        agents.target = self
+        agents.state = Config.allowLocalAgents ? .on : .off
+        menu.addItem(agents)
         addItem(to: menu, "Show Activity Log", #selector(showActivityLog))
         let grants = Config.grants.count
         if grants > 0 {
@@ -177,8 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Point + talk
 
     private func beginListening() {
-        if state == .working, let pending, !pending.fromAutopilot { return beginAnswering() }
+        if state == .working, let pending, !pending.fromAutopilot, !pending.fromLocalAgent { return beginAnswering() }
         guard state == .idle else { return }
+        dismissLocalAgentPrompt()
         guard AXIsProcessTrusted() else {
             setup.show()
             return
@@ -252,8 +266,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Type instead of talk
 
     private func typeCommand() {
-        if state == .working, let pending, !pending.isPermission, !pending.fromAutopilot { return typeAnswer() }
+        if state == .working, let pending, !pending.isPermission, !pending.fromAutopilot, !pending.fromLocalAgent {
+            return typeAnswer()
+        }
         guard state == .idle else { return }
+        dismissLocalAgentPrompt()
         guard AXIsProcessTrusted() else {
             setup.show()
             return
@@ -314,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             run = Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    try await self.waitForAutopilotTurn()
+                    try await self.waitForOtherActors()
                     guard !Task.isCancelled else { throw CancellationError() }
                     let (message, landed) = try await self.perform(local, on: target)
                     guard !Task.isCancelled else { throw CancellationError() }
@@ -408,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var message: String
             do {
                 // Never act at the same moment as an auto-pilot.
-                try await self?.waitForAutopilotTurn()
+                try await self?.waitForOtherActors()
                 message = try await runner.run(command: command, target: target, screen: screen,
                                                continuing: isFollowUp, hooks: hooks)
             } catch {
@@ -434,7 +451,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The stop button and "Stop Everything": ends the current command at once.
     private func stopCurrentRun() {
-        if let waiting = pending, !waiting.fromAutopilot { resolvePrompt(.dismissed) }
+        if let waiting = pending, !waiting.fromAutopilot || waiting.fromLocalAgent {
+            resolvePrompt(.dismissed)
+        }
         run?.cancel()
     }
 
@@ -452,7 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func finish(_ message: String, ok: Bool) {
-        if let waiting = pending, !waiting.fromAutopilot {
+        if let waiting = pending, !waiting.fromAutopilot, !waiting.fromLocalAgent {
             pending = nil
             promptKeys = []
             prompt.hide()
@@ -472,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let linger = ok ? min(8, 2.5 + Double(short.count) / 40) : 4
         notch.finish(short, mode: ok ? .done : .problem, after: linger)
         overlay.hide(after: linger)
+        restoreLocalAgentChrome(after: linger)
     }
 
     private func log(command: String, app: String, outcome: String, message: String,
@@ -499,12 +519,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Shows a card over the target window and waits for a click, a key, or a spoken answer.
     private func present(title: String, message: String, buttons: [String], options: [String],
-                         isPermission: Bool, target: Target, fromAutopilot: Bool = false) async -> PromptReply {
-        if fromAutopilot {
+                         isPermission: Bool, target: Target, fromAutopilot: Bool = false,
+                         fromLocalAgent: Bool = false) async -> PromptReply {
+        let background = fromAutopilot || fromLocalAgent
+        if background {
             guard !Task.isCancelled, state == .idle, pending == nil else { return .dismissed }
         } else {
             // A command the user is running right now outranks an auto-pilot's waiting question.
-            if let waiting = pending, waiting.fromAutopilot { resolvePrompt(.dismissed) }
+            if let waiting = pending, waiting.fromAutopilot || waiting.fromLocalAgent {
+                resolvePrompt(.dismissed)
+            }
             guard state == .working, pending == nil else { return .dismissed }
             overlay.setPulse(false)
             notch.setMode(.waiting)
@@ -512,7 +536,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let hotKey = Config.talkHotKey.title
         let hint: String
-        if fromAutopilot {
+        if fromLocalAgent {
+            hint = "Click to answer. A local agent is waiting."
+        } else if fromAutopilot {
             hint = "Click to answer. The auto-pilot is waiting."
         } else if isPermission {
             hint = "Return allows · Esc skips · or hold \(hotKey) and say yes, no or always"
@@ -525,11 +551,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     over: axFrame(target.window) ?? target.frame)
         // Global Return and number keys would swallow typing while the user works elsewhere,
         // so an auto-pilot's prompt takes clicks only.
-        if !fromAutopilot { armPromptKeys(count: buttons.count) }
+        if !background { armPromptKeys(count: buttons.count) }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<PromptReply, Never>) in
             self.pending = PendingPrompt(buttons: buttons, options: options, isPermission: isPermission,
-                                         fromAutopilot: fromAutopilot, continuation: continuation)
+                                         fromAutopilot: fromAutopilot, fromLocalAgent: fromLocalAgent,
+                                         continuation: continuation)
         }
     }
 
@@ -558,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pending = nil
         promptKeys = []
         prompt.hide()
-        if !waiting.fromAutopilot {
+        if !waiting.fromAutopilot && !waiting.fromLocalAgent {
             overlay.setPulse(true)
             notch.setMode(.working)
             notch.setStatus("Working")
@@ -568,7 +595,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Esc answers "no" to a pending prompt; otherwise it stops the whole run.
     private func escapePressed() {
-        if let waiting = pending, !waiting.fromAutopilot {
+        if let waiting = pending, !waiting.fromAutopilot && !waiting.fromLocalAgent {
+            resolvePrompt(.dismissed)
+        } else if pending?.fromLocalAgent == true {
             resolvePrompt(.dismissed)
         } else {
             run?.cancel()
@@ -618,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func waitUntilQuiet() async -> Bool {
         for _ in 0..<400 {
             // A stopped auto-pilot asks nothing, and a running command is never kept waiting.
-            if Task.isCancelled || state != .idle { return false }
+            if Task.isCancelled || state != .idle || localAgentActing { return false }
             if pending == nil { return true }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
@@ -629,11 +658,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let waiting = pending, waiting.fromAutopilot { resolvePrompt(.dismissed) }
     }
 
+    private func dismissLocalAgentPrompt() {
+        if let waiting = pending, waiting.fromLocalAgent { resolvePrompt(.dismissed) }
+    }
+
+    private func wireLocalAgents() {
+        mcpServer.handle = { [weak self] name, arguments in
+            await self?.runLocalAgentTool(name, arguments)
+                ?? WindowRuntime.Outcome(text: "Midas is not ready.", isError: true)
+        }
+    }
+
+    private func startLocalAgents() {
+        mcpServer.start()
+    }
+
+    private func applyLocalAgentsSetting() {
+        if Config.allowLocalAgents {
+            startLocalAgents()
+        } else {
+            mcpServer.stop()
+            _ = windowRuntime.detach()
+            if state == .idle, !localAgentActing {
+                overlay.hide()
+                notch.hide()
+            }
+        }
+    }
+
+    /// After a spoken command, put the gold frame back on a window a local agent still holds.
+    private func restoreLocalAgentChrome(after delay: TimeInterval) {
+        guard Config.allowLocalAgents, let target = windowRuntime.attached else { return }
+        let frame = axFrame(target.window) ?? target.frame
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.state == .idle, self.windowRuntime.attached != nil else { return }
+            self.overlay.show(axFrame: frame)
+            self.notch.show(.working, title: "Local agent", status: target.appName,
+                            context: "Attached window", over: frame, canStop: false)
+        }
+    }
+
+    /// Runs one MCP tool. Observing and acting both wait until nothing else is driving the Mac.
+    private func runLocalAgentTool(_ name: String, _ arguments: [String: Any]) async -> WindowRuntime.Outcome {
+        guard Config.allowLocalAgents else {
+            return WindowRuntime.Outcome(text: "Local agents are turned off in Midas.", isError: true)
+        }
+        for _ in 0..<200 {
+            if state == .idle, pending == nil, !autopilots.isActing, !localAgentActing { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard state == .idle, pending == nil, !autopilots.isActing, !localAgentActing else {
+            return WindowRuntime.Outcome(text: "Midas is busy with another command.", isError: true)
+        }
+
+        localAgentActing = true
+        defer { localAgentActing = false }
+
+        switch name {
+        case "list_windows":
+            return windowRuntime.listWindows()
+        case "window_under_cursor":
+            return windowRuntime.describeWindowUnderCursor()
+        case "attach_window":
+            let underCursor = WindowMCP.boolValue(arguments["under_cursor"])
+            let windowID = WindowMCP.intValue(arguments["window_id"]).map { CGWindowID($0) }
+            let outcome = windowRuntime.attach(windowID: windowID, underCursor: underCursor)
+            if let target = windowRuntime.attached {
+                overlay.show(axFrame: target.frame)
+                notch.show(.working, title: "Local agent", status: target.appName,
+                           context: "Attached window", over: target.frame, canStop: false)
+            }
+            logLocalAgent(name, outcome)
+            return outcome
+        case "detach_window":
+            overlay.hide()
+            notch.hide()
+            let outcome = windowRuntime.detach()
+            logLocalAgent(name, outcome)
+            return outcome
+        default:
+            if WindowMCP.windowTools.contains(name), let risk = windowRuntime.risk(for: name, input: arguments),
+               let target = windowRuntime.attached {
+                let allowed = await askLocalAgentPermission(risk, target: target)
+                if !allowed {
+                    let outcome = WindowRuntime.Outcome(
+                        text: "The user declined this action. Do not retry it or work around it.",
+                        isError: true
+                    )
+                    logLocalAgent(name, outcome)
+                    return outcome
+                }
+            }
+            let outcome = await windowRuntime.perform(name, input: arguments)
+            if let target = windowRuntime.attached {
+                overlay.show(axFrame: axFrame(target.window) ?? target.frame)
+            }
+            logLocalAgent(name, outcome)
+            return outcome
+        }
+    }
+
+    private func askLocalAgentPermission(_ risk: Safety.Risk, target: Target) async -> Bool {
+        var buttons = ["Allow once"]
+        if risk.canRemember { buttons.append("Always allow this in \(target.appName)") }
+        buttons.append("Skip")
+        let reply = await present(title: "A local agent needs your OK", message: risk.question,
+                                  buttons: buttons, options: [], isPermission: true, target: target,
+                                  fromLocalAgent: true)
+        guard case .button(let index) = reply, index < buttons.count - 1 else { return false }
+        if index == 1 {
+            Safety.remember(risk)
+            rebuildStatusMenu()
+        }
+        return true
+    }
+
+    private func logLocalAgent(_ name: String, _ outcome: WindowRuntime.Outcome) {
+        ActivityLog.shared.append([
+            "time": ActivityLog.timestamp(Date()),
+            "app": windowRuntime.attached?.appName ?? "",
+            "command": "Local agent: " + name,
+            "outcome": outcome.isError ? "error" : "ok",
+            "message": String(outcome.text.prefix(200)),
+            "seconds": 0,
+        ])
+    }
+
     private func wireAutopilots() {
         autopilots = AutopilotManager()
         autopilots.isIdle = { [weak self] in
             guard let self else { return false }
-            return self.state == .idle && self.pending == nil
+            return self.state == .idle && self.pending == nil && !self.localAgentActing
         }
         autopilots.confirm = { [weak self] risk, target in
             guard let self, await self.waitUntilQuiet() else { return false }
@@ -792,11 +947,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Local commands
 
-    private func waitForAutopilotTurn() async throws {
-        while autopilots.isActing {
+    private func waitForOtherActors() async throws {
+        while autopilots.isActing || localAgentActing {
             // If that auto-pilot is waiting on a question, answer "no" for it:
             // the command the user is giving right now comes first.
             dismissAutopilotPrompt()
+            dismissLocalAgentPrompt()
             try await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -872,6 +1028,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func stopEverything() {
         stopCurrentRun()
         autopilots.stopAll(reason: "Stopped by you")
+        dismissLocalAgentPrompt()
+        _ = windowRuntime.detach()
+        overlay.hide()
+        notch.hide()
     }
 
     @objc private func forgetGrants() {
@@ -894,5 +1054,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         settings.show(focusModel: false)
+    }
+
+    @objc private func toggleLocalAgents() {
+        Config.allowLocalAgents.toggle()
+        applyLocalAgentsSetting()
+        rebuildStatusMenu()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        mcpServer.stop()
+        _ = windowRuntime.detach()
     }
 }

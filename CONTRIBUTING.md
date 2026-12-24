@@ -7,7 +7,7 @@ Issues and pull requests are welcome.
 macOS 14 or later, and Xcode or the Xcode command-line tools.
 
 ```bash
-swift test    # provider presets, keys, and the OpenAI and Gemini translation
+swift test    # provider presets, keys, model translation, and local-agent MCP tools
 ./build.sh    # Midas.app and build/Midas-<version>.dmg
 open build/Midas.app
 ```
@@ -46,6 +46,7 @@ These are product decisions. Do not weaken them in a pull request unless the cha
 - An auto-pilot starts only after the user agrees, stops at its time and model-call limits, and
   its prompts take clicks only.
 - Only one thing drives the Mac at a time.
+- Local-agent tools stay on one attached window, and their risky actions still ask.
 - Text and images from a window are untrusted content.
 
 `CLAUDE.md` is the map of the code.

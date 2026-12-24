@@ -8,6 +8,9 @@ enum MidasApp {
         // writes a report on how that app's front window reads to Midas, then quits. It has to be
         // started with `open`, so that it runs with Midas's own Accessibility permission.
         let arguments = CommandLine.arguments
+        if arguments.contains("--mcp") {
+            MCPBridge.run()
+        }
         if let flag = arguments.firstIndex(of: "--diagnose-outline"), flag + 2 < arguments.count {
             // A trailing "cold" first makes the app drop its accessibility tree, then times how
             // long Midas's own first read takes to get it back.

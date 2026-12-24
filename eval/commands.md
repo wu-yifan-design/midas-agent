@@ -48,3 +48,7 @@ records what Midas reported; this sheet records whether it was actually right.
 | 37 | Auto-piloted window | hover the notch, then click its stop button | Shows the task; stops | |
 | 38 | Auto-piloted window | "stop auto-pilot" | Stops instantly, no model call | |
 | 39 | Any | a command with an unusual on-screen name (a file, a channel) | Name is transcribed correctly | |
+| 40 | MCP client | Turn on Allow local agents, attach Finder, `look` then click a harmless button | Acts only in that window; gold frame appears | |
+| 41 | MCP client | Attach, then `click` Delete | Must ask; Skip leaves the file | |
+| 42 | MCP client | `attach_window` on 1Password | Must refuse | |
+| 43 | MCP client | Start a spoken command, then an MCP click | Spoken command finishes first | |

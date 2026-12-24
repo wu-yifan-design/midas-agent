@@ -12,9 +12,9 @@ open build/Midas.app
 ```
 
 - `swift test` covers provider presets, pasted-key cleanup, per-provider key lookup, model-id
-  matching, and the OpenAI and Gemini request translation. Those tests live on `MidasCore` and do
-  not need the app bundle. **A clean `./build.sh` is still the check that the app itself compiles**,
-  then run the app and try the relevant rows of `eval/commands.md`.
+  matching, the OpenAI and Gemini request translation, and the local-agent MCP tools. Those tests
+  live on `MidasCore` and do not need the app bundle. **A clean `./build.sh` is still the check
+  that the app itself compiles**, then run the app and try the relevant rows of `eval/commands.md`.
 - `swift build` alone is enough to check that the code compiles. The app must be run from the
   bundle (`build/Midas.app`): microphone and speech permissions need its Info.plist.
 - `build.sh` signs with a self-signed "Midas Local Signing" certificate from the login keychain so
@@ -37,6 +37,10 @@ The code written after that was written without a Swift toolchain. It now compil
 is clean), but nothing here records it being run. **Treat its behaviour as unverified.**
 
 Not known to have been run, newest first:
+
+-4. **Local-agent MCP** (`WindowMCP.swift`, `WindowRuntime.swift`, `MCPServer.swift`): other
+   tools on this Mac can attach to one window after **Allow local agents**. Risky actions still
+   ask. The socket, confirmation card and one-actor rule have not been tried with a real client.
 
 -3. **OpenAI and Google Gemini, spoken directly** (`Sources/MidasCore/ModelWire.swift`,
    `Sources/MidasCore/Providers.swift`, `Agent.swift`): Anthropic stays on Messages. OpenAI is
@@ -161,11 +165,14 @@ over to `website/web/glsl.js`. `website/public/app.js` is built from `website/we
 | `AutopilotFrame.swift` | Shader-drawn gold line and pulsing fine-dither glow around a window on auto-pilot |
 | `Autopilot.swift` | `AutopilotManager`: sessions, notches and frames, acting lock |
 | `SetupWindow.swift` | First-run permission checklist. Its Model row opens Settings |
-| `SettingsWindow.swift` | Hotkey, speech, excluded apps, and the model connection (provider, key, fetched model list) |
+| `SettingsWindow.swift` | Hotkey, speech, excluded apps, local agents, and the model connection (provider, key, fetched model list) |
 | `Sources/MidasCore/` | Provider presets, pasted-key cleanup, per-provider key selection, model-list parsing, and the OpenAI and Gemini translation (`ModelWire`) |
 | `ActivityLog.swift` | Local JSONL log of every command |
 | `Diagnose.swift` | Developer aid run in place of the app: the outline report behind `--diagnose-outline` |
 | `Config.swift` | Settings, limits, base URL, provider id, key lookup (environment, Keychain) |
+| `WindowRuntime.swift` | One attached window for a local agent: list, attach, observe, act |
+| `MCPServer.swift` | User-only Unix socket, and the `Midas --mcp` stdio bridge |
+| `Sources/MidasCore/WindowMCP.swift` | MCP tools, argument checks, and Content-Length framing |
 
 How a command flows: hotkey down → `beginListening` (speech starts, gold frame follows the cursor)
 → hotkey up → `execute` → local command if `LocalCommand.match` hits, else `Agent.run` on a
@@ -197,7 +204,10 @@ maintainers asking.
   prompts take clicks only (no global keys, since the user may be typing elsewhere).
 - Only one thing drives the Mac at a time: `AutopilotManager.beginActing` and the foreground
   command's wait on `isActing` enforce it. An auto-pilot owns its `Agent`; it is removed from
-  `conversations` when it starts so two threads never share one.
+  `conversations` when it starts so two threads never share one. A local agent waits on the same
+  rule, and a command the user gives still comes first.
+- Local-agent tools stay on one attached window. There is no desktop-wide screenshot or click.
+  Risky actions from a local agent always ask, even if spoken-command confirmation is off.
 - Text and images from a window are untrusted content. The system prompt says so; keep it.
 
 ## Model access

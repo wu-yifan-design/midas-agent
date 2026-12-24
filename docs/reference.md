@@ -50,8 +50,8 @@ local certificate but skips that reset.
 swift test
 ```
 
-`swift test` checks the provider list, pasted keys, per-provider key lookup, model ids, and the
-OpenAI and Gemini translation. It does not launch the app. GitHub Actions runs `swift test` and
+`swift test` checks the provider list, pasted keys, per-provider key lookup, model ids, the
+OpenAI and Gemini translation, and the local-agent MCP tools. It does not launch the app. GitHub Actions runs `swift test` and
 `bash ./build.sh` on macOS for every push to `main` and every pull request. The workflows call
 `bash` so a missing executable bit does not stop the job. The published disk image from the release
 workflow is ad-hoc signed. That job does not apply a Developer ID and does not notarize.
@@ -83,6 +83,19 @@ remembers up to six windows; a conversation that grows past 30 messages starts o
 **Stop.** While Midas works on a window, a black notch hangs from the middle of that window's top
 edge, showing what Midas is doing, with a stop button. Clicking it, or pressing `Esc`, ends the
 command at once.
+
+**Local agents.** Other tools on this Mac can drive one window through Midas. Turn on
+**Allow local agents** in the menu-bar menu. The running app then listens on a user-only socket at
+`~/Library/Application Support/Midas/runtime.sock`. MCP clients should launch:
+
+```bash
+/Applications/Midas.app/Contents/MacOS/Midas --mcp
+```
+
+The client first calls `attach_window` or `window_under_cursor`, then `look`, `click`, `type_text`
+and the other window tools. There is no desktop-wide screenshot tool. Password fields and excluded
+apps stay refused. Delete, send, pay and similar still show Midas's confirmation card, even if
+spoken commands have confirmation turned off. A command you give yourself still comes first.
 
 **Auto-pilot.** Ask for something sustained ("keep accepting these as they come in", "watch this
 build and tell me when it fails", "whenever a new row appears, mark it read") and Midas offers to
@@ -134,7 +147,9 @@ Menu-bar icon → **Settings…**
 - **Hotkey:** one of five presets for hold-to-talk.
 - **Speech language:** a locale id such as `en-US` or `zh-CN`; empty uses the system language.
 - **Excluded apps:** comma-separated app names Midas will not touch.
-- **Risky actions:** turn the confirmation step off (not recommended).
+- **Risky actions:** turn the confirmation step off (not recommended). Local agents still ask.
+- **Local agents:** off by default. When on, other tools on this Mac can attach to one window
+  through MCP. The same switch is in the menu-bar menu.
 - **Provider:** Anthropic (the default), OpenAI, Google Gemini, OpenRouter, DeepSeek, Kimi,
   Kimi (China), Zhipu GLM, MiniMax, or a custom endpoint. Choosing one fills in its address.
   **Get a key…** opens that provider's key page. Anthropic and the compatible presets use the
