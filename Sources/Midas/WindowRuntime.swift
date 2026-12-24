@@ -380,12 +380,13 @@ enum WindowCatalog {
     ///
     /// Accessibility hit-testing is the source of truth: it ignores the cursor, the Dock's
     /// full-display window, and click-through chrome, and a sheet or popover walks up to the
-    /// window that owns it. The window server is only a fallback, and there those click-through
-    /// surfaces are skipped while a Midas window that accepts clicks still blocks.
+    /// window that owns it. A menu-bar menu belongs to the app rather than the window, so a
+    /// menu of the attached app is allowed too. The window server is only a fallback, and there
+    /// those click-through surfaces are skipped while a Midas window that accepts clicks still
+    /// blocks, but only when that Midas window is actually in front.
     static func clickReaches(_ target: Target, at point: CGPoint) -> Bool {
-        // The notch accepts clicks. Check it even when accessibility hit-testing succeeds,
-        // so a click under the notch is not reported as landing on the attached window.
-        if midasAcceptsClick(at: point) { return false }
+        // The notch accepts clicks. A Midas window that is open but behind the target does not.
+        if midasClickWindowInFront(at: point) { return false }
         if let hit = accessibilityElement(at: point) {
             var pid: pid_t = 0
             guard AXUIElementGetPid(hit, &pid) == .success, pid == target.pid else { return false }
@@ -403,20 +404,33 @@ enum WindowCatalog {
         return hit
     }
 
-    /// Sheets and popovers are separate elements, and often separate windows, but their parent
-    /// chain leads back to the window they belong to. Another window of the same app does not.
+    /// Sheets, popovers, and context menus lead back to the window they belong to. A menu-bar
+    /// menu leads to the app instead, and still belongs to the attached app. Another window of
+    /// the same app does not. The walk follows the parent chain rather than a fixed depth:
+    /// web and Electron trees can be deeper than the outline Midas shows.
     private static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
         var current: AXUIElement? = element
-        for _ in 0..<40 {
-            guard let element = current else { return false }
+        var seen: [AXUIElement] = []
+        var sawMenu = false
+        var sawOtherWindow = false
+        while let element = current, seen.count < 500 {
             if CFEqual(element, window) { return true }
+            if seen.contains(where: { CFEqual($0, element) }) { return false }
+            seen.append(element)
+            let role = axString(element, "AXRole") ?? ""
+            if role == "AXWindow" { sawOtherWindow = true }
+            if menuRoles.contains(role) { sawMenu = true }
             current = axElement(element, "AXParent")
         }
-        return false
+        return sawMenu && !sawOtherWindow
     }
 
+    private static let menuRoles: Set<String> = [
+        "AXMenu", "AXMenuItem", "AXMenuBar", "AXMenuBarItem",
+    ]
+
     private static func windowServerClickReaches(_ target: Target, at point: CGPoint) -> Bool {
-        if midasAcceptsClick(at: point) { return false }
+        if midasClickWindowInFront(at: point) { return false }
         let me = getpid()
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
@@ -429,8 +443,8 @@ enum WindowCatalog {
                   bounds.width > 1, bounds.height > 1, bounds.contains(point) else { continue }
             if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
             if isClickThroughSurface(info, bounds: bounds) { continue }
-            // A Midas window that accepts clicks was already refused above. What remains of
-            // ours is click-through chrome, such as the gold frame.
+            // Click-through Midas chrome is not in front for clicking. A Midas window that
+            // accepts clicks was already refused above.
             if pid == me { continue }
             let windowID = CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
             return windowID == target.windowID
@@ -458,17 +472,41 @@ enum WindowCatalog {
         }
     }
 
-    /// Midas windows that take mouse events, including the notch. Click-through frames do not count.
-    private static func midasAcceptsClick(at point: CGPoint) -> Bool {
-        let check = {
-            let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
-            let appKitPoint = NSPoint(x: point.x, y: mainHeight - point.y)
-            return NSApp.windows.contains { window in
-                window.isVisible && window.alphaValue > 0.05 && !window.ignoresMouseEvents
-                    && window.frame.contains(appKitPoint)
-            }
+    /// True when the frontmost window that would take a click at `point` is a Midas window
+    /// that accepts mouse events, such as the notch. A Settings or Setup window behind the
+    /// attached window does not count.
+    private static func midasClickWindowInFront(at point: CGPoint) -> Bool {
+        let blocking = midasWindowsThatAcceptClicks()
+        guard !blocking.isEmpty else { return false }
+        let me = getpid()
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return false
         }
-        if Thread.isMainThread { return check() }
-        return DispatchQueue.main.sync(execute: check)
+        for info in list {
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                  bounds.width > 1, bounds.height > 1, bounds.contains(point) else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            if isClickThroughSurface(info, bounds: bounds) { continue }
+            let windowID = CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+            if pid == me { return blocking.contains(windowID) }
+            return false
+        }
+        return false
+    }
+
+    /// Window numbers of visible Midas windows that take mouse events. Click-through frames are left out.
+    private static func midasWindowsThatAcceptClicks() -> Set<CGWindowID> {
+        let read = {
+            Set(NSApp.windows.compactMap { window -> CGWindowID? in
+                guard window.isVisible, window.alphaValue > 0.05, !window.ignoresMouseEvents,
+                      window.windowNumber > 0 else { return nil }
+                return CGWindowID(window.windowNumber)
+            })
+        }
+        if Thread.isMainThread { return read() }
+        return DispatchQueue.main.sync(execute: read)
     }
 }
