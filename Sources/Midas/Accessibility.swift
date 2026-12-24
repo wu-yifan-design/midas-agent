@@ -783,7 +783,9 @@ final class AXController: @unchecked Sendable {
         }
         if let problem = focusProblem() { return problem }
         if aborted() { return "Detached." }
-        mouseClick(CGPoint(x: frame.midX, y: frame.midY), count: double ? 2 : 1)
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        if let problem = coveringProblem(at: point) { return problem }
+        mouseClick(point, count: double ? 2 : 1)
         return "ok (mouse click)"
     }
 
@@ -820,7 +822,9 @@ final class AXController: @unchecked Sendable {
         if let problem = focusProblem() { return problem }
         if aborted() { return "Detached." }
         if (axAttr(element, "AXFocused") as? Bool) != true, let frame = axFrame(element) {
-            mouseClick(CGPoint(x: frame.midX, y: frame.midY), count: 1)
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if let problem = coveringProblem(at: point) { return problem }
+            mouseClick(point, count: 1)
             usleep(80_000)
         }
         tap(0, .maskCommand) // cmd+A
@@ -829,8 +833,10 @@ final class AXController: @unchecked Sendable {
     }
 
     /// False when a local-agent stop landed before every character was sent.
+    /// An empty string still checks for a stop: clearing a field is a finished edit only if nothing cancelled it.
     @discardableResult
     private func typeText(_ text: String) -> Bool {
+        if aborted() { return false }
         let source = CGEventSource(stateID: .hidSystemState)
         for character in text {
             if aborted() { return false }
@@ -913,8 +919,18 @@ final class AXController: @unchecked Sendable {
         if aborted() { return "Detached." }
         if let problem = focusProblem() { return problem }
         if aborted() { return "Detached." }
+        if let problem = coveringProblem(at: point) { return problem }
         mouseClick(point, count: double ? 2 : 1)
         return "ok"
+    }
+
+    /// HID clicks go to whatever is drawn on top. Local-agent clicks must land on the attached window.
+    private func coveringProblem(at point: CGPoint) -> String? {
+        guard shouldAbort != nil, let target = currentTarget else { return nil }
+        guard WindowCatalog.frontWindowID(at: point) == target.windowID else {
+            return "error: something is covering that point, so the click would not land on the attached window."
+        }
+        return nil
     }
 
     func scroll(_ id: Int?, direction: String, amount: Int, _ target: Target) -> String {

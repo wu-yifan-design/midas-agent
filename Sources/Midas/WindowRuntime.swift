@@ -183,11 +183,16 @@ final class WindowRuntime: @unchecked Sendable {
             let input = normalized(input)
             switch name {
             case "look":
-                return (Outcome(text: ax.snapshot(target)), nil, nil, nil)
+                let outline = ax.snapshot(target)
+                // A finished look is not handed back after Stop: those element ids belong to a closed session.
+                guard isCurrent(state.2, windowID: target.windowID) else {
+                    return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
+                return (Outcome(text: outline), nil, nil, nil)
             case "read":
                 let result = ax.execute("read", input, target)
                 // `read` returns the element's own text, which may itself be "Detached."
-                if result.output == "Detached.", !isCurrent(state.2, windowID: target.windowID) {
+                guard isCurrent(state.2, windowID: target.windowID) else {
                     return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
                 }
                 return (Outcome(text: result.output, isError: result.output.hasPrefix("error:")), nil, nil, nil)
@@ -205,6 +210,10 @@ final class WindowRuntime: @unchecked Sendable {
                 ax.activate(target)
                 guard isCurrent(state.2, windowID: target.windowID) else {
                     return (Outcome(text: "Detached.", isError: true), nil, nil, nil)
+                }
+                let live = axFrame(target.window) ?? target.frame
+                guard live.contains(point), WindowCatalog.frontWindowID(at: point) == target.windowID else {
+                    return (Outcome(text: "Something is covering that point, so the click would not land on the attached window.", isError: true), nil, nil, nil)
                 }
                 let output = ax.clickPoint(point, double: WindowMCP.boolValue(input["double"]))
                 // A click that already landed stays a success, even if Stop arrived just after.
@@ -364,5 +373,23 @@ enum WindowCatalog {
     static func target(windowID: CGWindowID) -> Target? {
         guard let row = onScreen().first(where: { $0.windowID == windowID }) else { return nil }
         return WindowPicker.exactTarget(pid: row.pid, bounds: row.frame, windowID: row.windowID)
+    }
+
+    /// Frontmost on-screen window under `point`, including floating panels. Midas chrome is ignored.
+    static func frontWindowID(at point: CGPoint) -> CGWindowID? {
+        let me = getpid()
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        for info in list {
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != me,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                  bounds.width > 1, bounds.height > 1, bounds.contains(point) else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            return CGWindowID((info[kCGWindowNumber as String] as? Int) ?? 0)
+        }
+        return nil
     }
 }
