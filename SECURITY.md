@@ -21,6 +21,10 @@ log leaves the Mac.
 The activity log at `~/Library/Logs/Midas/activity.jsonl` stays on this Mac and contains commands
 and what was typed. Treat a copy of it as private.
 
+Local agents can reach Midas only after you turn on **Allow local agents**. The socket is readable
+only by your user account. An agent still cannot skip a confirmation, read a password field, or
+touch an excluded app.
+
 Keys are read from that provider's environment variable, then from the Keychain item for the saved
 provider (`api-key.<provider id>` on the service `com.midas.prototype`). They are not written into
 the app bundle or the repository.

@@ -104,6 +104,12 @@ enum Config {
         set { UserDefaults.standard.set(newValue, forKey: "setupDone") }
     }
 
+    /// Other agents on this Mac may attach to one window through MCP. Off until the user turns it on.
+    static var allowLocalAgents: Bool {
+        get { UserDefaults.standard.bool(forKey: "allowLocalAgents") }
+        set { UserDefaults.standard.set(newValue, forKey: "allowLocalAgents") }
+    }
+
     // MARK: Connection
 
     /// The model used when nothing else chooses one. Override with `MIDAS_MODEL` or in Settings.

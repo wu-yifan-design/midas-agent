@@ -19,3 +19,5 @@ typealias SafetyRules = MidasCore.SafetyRules
 typealias SpokenChoice = MidasCore.SpokenChoice
 typealias LocalCommand = MidasCore.LocalCommand
 typealias RetryPolicy = MidasCore.RetryPolicy
+typealias WindowMCP = MidasCore.WindowMCP
+typealias MCPFraming = MidasCore.MCPFraming

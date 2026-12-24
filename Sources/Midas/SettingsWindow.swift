@@ -18,6 +18,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     private var languageField: NSTextField!
     private var excludedField: NSTextField!
     private var confirmBox: NSButton!
+    private var localAgentsBox: NSButton!
     private var providerPopup: NSPopUpButton!
     private var providerDetail: NSTextField!
     private var urlField: NSTextField!
@@ -38,6 +39,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     private var ticket = 0
     /// True while the form is being filled, so selecting the popup does not reset the model.
     private var loadingForm = false
+
+    /// Keeps the checkbox in step when the menu-bar switch changes while Settings is open.
+    func syncLocalAgents() {
+        guard localAgentsBox != nil else { return }
+        localAgentsBox.state = Config.allowLocalAgents ? .on : .off
+    }
 
     func show(focusModel: Bool) {
         if window == nil { build() }
@@ -64,7 +71,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     // MARK: Layout
 
     private func build() {
-        let height: CGFloat = 684
+        let height: CGFloat = 712
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -105,41 +112,49 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         let title = NSTextField(labelWithString: "Settings")
         title.font = Brand.serif(32, weight: .medium)
         title.textColor = Brand.marble
-        title.frame = NSRect(x: margin, y: 622, width: 280, height: 36)
+        title.frame = NSRect(x: margin, y: 650, width: 280, height: 36)
         content.addSubview(title)
 
         let subtitle = NSTextField(labelWithString: "Pick a provider, paste a key, then choose a model from its list.")
         subtitle.font = Brand.sans(12)
         subtitle.textColor = Brand.quiet
-        subtitle.frame = NSRect(x: margin, y: 600, width: width - 2 * margin, height: 18)
+        subtitle.frame = NSRect(x: margin, y: 628, width: width - 2 * margin, height: 18)
         content.addSubview(subtitle)
-        rule(at: 590)
+        rule(at: 618)
 
-        heading("On this Mac", y: 566)
+        heading("On this Mac", y: 594)
 
         hotKeyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         hotKeyPopup.addItems(withTitles: Config.hotKeyPresets.map(\.title))
-        hotKeyPopup.frame = NSRect(x: fieldX, y: 534, width: fieldWidth, height: 26)
-        label("Hotkey", y: 534)
+        hotKeyPopup.frame = NSRect(x: fieldX, y: 562, width: fieldWidth, height: 26)
+        label("Hotkey", y: 562)
         content.addSubview(hotKeyPopup)
 
-        languageField = NSTextField(frame: NSRect(x: fieldX, y: 504, width: fieldWidth, height: 24))
+        languageField = NSTextField(frame: NSRect(x: fieldX, y: 532, width: fieldWidth, height: 24))
         languageField.placeholderString = "System language, or e.g. en-US, zh-CN"
-        label("Speech", y: 504)
+        label("Speech", y: 532)
         content.addSubview(languageField)
 
-        excludedField = NSTextField(frame: NSRect(x: fieldX, y: 474, width: fieldWidth, height: 24))
+        excludedField = NSTextField(frame: NSRect(x: fieldX, y: 502, width: fieldWidth, height: 24))
         excludedField.placeholderString = "App names, separated by commas"
         excludedField.toolTip = "Midas will not read or control these apps. Password managers and terminals are listed by default."
-        label("Excluded", y: 474)
+        label("Excluded", y: 502)
         content.addSubview(excludedField)
 
         confirmBox = NSButton(checkboxWithTitle: "Ask before delete, send, pay, quit and similar",
                               target: nil, action: nil)
         confirmBox.font = Brand.sans(12)
-        confirmBox.frame = NSRect(x: fieldX, y: 446, width: fieldWidth, height: 22)
-        label("Risky actions", y: 446)
+        confirmBox.frame = NSRect(x: fieldX, y: 474, width: fieldWidth, height: 22)
+        label("Risky actions", y: 474)
         content.addSubview(confirmBox)
+
+        localAgentsBox = NSButton(checkboxWithTitle: "Allow local agents to attach to one window",
+                                  target: nil, action: nil)
+        localAgentsBox.font = Brand.sans(12)
+        localAgentsBox.frame = NSRect(x: fieldX, y: 446, width: fieldWidth, height: 22)
+        localAgentsBox.toolTip = "Off by default. MCP clients launch Midas --mcp. Risky actions still ask."
+        label("Local agents", y: 446)
+        content.addSubview(localAgentsBox)
         rule(at: 434)
 
         heading("Model", y: 410)
@@ -276,6 +291,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         languageField.stringValue = Config.speechLocale
         excludedField.stringValue = Config.excludedAppsText
         confirmBox.state = Config.confirmRisky ? .on : .off
+        localAgentsBox.state = Config.allowLocalAgents ? .on : .off
 
         let baseForMatch = Config.baseURLOverridden ? Config.baseURL : Config.savedBaseURL
         let savedID = Config.baseURLOverridden ? "" : Config.providerID
@@ -593,6 +609,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         Config.speechLocale = languageField.stringValue
         Config.excludedAppsText = excludedField.stringValue
         Config.confirmRisky = confirmBox.state == .on
+        Config.allowLocalAgents = localAgentsBox.state == .on
         if !Config.baseURLOverridden {
             Config.save(baseURL: urlField.stringValue, providerID: preset.id)
         }

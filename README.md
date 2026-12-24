@@ -20,6 +20,8 @@ Point at a window. Say what you want. Midas clicks and types for you.</p>
 
 Midas asks before sending or deleting. For recurring tasks, approve **Auto-pilot** to watch the selected window for up to 30 minutes.
 
+Local agents such as Claude Code or Codex can attach to one window through MCP. Turn on **Allow local agents** in the menu-bar menu, then point the client at `Midas --mcp`. The agent sees and acts on that window only, and risky actions still ask you first.
+
 ## Install
 
 [Download the DMG](https://github.com/wu-yifan-design/midas-agent/releases/latest) and drag Midas to Applications. The app is ad-hoc signed and not notarized. If blocked, choose **System Settings → Privacy & Security → Open Anyway**.
@@ -46,7 +48,7 @@ Your provider receives window text and sometimes a screenshot. [Privacy and loca
 open build/Midas.app
 ```
 
-Needs Xcode or the command-line tools. `swift test` checks the provider wiring and does not launch the app.
+Needs Xcode or the command-line tools. `swift test` checks the provider wiring and the local-agent MCP tools, and does not launch the app.
 
 </details>
 
